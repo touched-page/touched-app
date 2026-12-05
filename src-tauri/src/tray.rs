@@ -1,9 +1,3 @@
-use std::path::PathBuf;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
-};
-
 use tauri::{
     image::Image,
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
@@ -12,91 +6,12 @@ use tauri::{
 };
 use touched_app_bridge::{
     navigation::{
-        read_desktop_prefs, resolve_tray_action_url, validate_tray_route, write_desktop_prefs,
-        DesktopPrefs, NativeTheme,
+        resolve_tray_action_url_for_origin, validate_tray_route_for_origin, NativeTheme,
     },
-    ssrf::is_trusted_touched_origin,
+    node_config::is_same_node_origin,
 };
 
-const DESKTOP_PREFS_FILENAME: &str = "desktop-prefs.json";
-
-pub struct DesktopTrayState {
-    minimize_to_tray: AtomicBool,
-    is_quitting: AtomicBool,
-    tray_ready: AtomicBool,
-    theme: Mutex<Option<NativeTheme>>,
-    prefs_path: Option<PathBuf>,
-}
-
-impl DesktopTrayState {
-    pub fn load<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Self {
-        let prefs_path = app
-            .path()
-            .app_config_dir()
-            .ok()
-            .map(|dir| dir.join(DESKTOP_PREFS_FILENAME));
-        let prefs = prefs_path
-            .as_deref()
-            .map(read_desktop_prefs)
-            .unwrap_or_default();
-        Self {
-            minimize_to_tray: AtomicBool::new(prefs.minimize_to_tray),
-            is_quitting: AtomicBool::new(false),
-            tray_ready: AtomicBool::new(false),
-            theme: Mutex::new(prefs.theme),
-            prefs_path,
-        }
-    }
-
-    pub fn minimize_to_tray(&self) -> bool {
-        self.minimize_to_tray.load(Ordering::Acquire)
-    }
-
-    pub fn set_minimize_to_tray(&self, enabled: bool) -> Result<bool, String> {
-        self.minimize_to_tray.store(enabled, Ordering::Release);
-        self.persist()?;
-        Ok(enabled)
-    }
-
-    pub fn current_theme(&self) -> Option<NativeTheme> {
-        *self.theme.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn set_theme(&self, theme: NativeTheme) {
-        {
-            let mut guard = self.theme.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(theme);
-        }
-        if let Err(err) = self.persist() {
-            eprintln!("[touched] Desktop theme preference persistence skipped: {err}");
-        }
-    }
-
-    pub fn mark_tray_ready(&self) {
-        self.tray_ready.store(true, Ordering::Release);
-    }
-
-    pub fn mark_quitting(&self) {
-        self.is_quitting.store(true, Ordering::Release);
-    }
-
-    pub fn should_hide_on_close(&self) -> bool {
-        self.tray_ready.load(Ordering::Acquire)
-            && !self.is_quitting.load(Ordering::Acquire)
-            && self.minimize_to_tray.load(Ordering::Acquire)
-    }
-
-    fn persist(&self) -> Result<(), String> {
-        let Some(path) = self.prefs_path.as_deref() else {
-            return Ok(());
-        };
-        let prefs = DesktopPrefs {
-            minimize_to_tray: self.minimize_to_tray.load(Ordering::Acquire),
-            theme: self.current_theme(),
-        };
-        write_desktop_prefs(path, &prefs).map_err(|err| err.to_string())
-    }
-}
+use crate::app_state::{local_offline_reader_url, AppPrefsState};
 
 pub fn to_tauri_theme(theme: NativeTheme) -> tauri::Theme {
     match theme {
@@ -135,7 +50,7 @@ pub fn attach_close_to_tray_handler<R: tauri::Runtime>(
     let win_clone = main_window.clone();
     main_window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            let state = close_handle.state::<DesktopTrayState>();
+            let state = close_handle.state::<AppPrefsState>();
             if state.should_hide_on_close() {
                 api.prevent_close();
                 let _ = win_clone.hide();
@@ -149,6 +64,8 @@ pub fn setup_desktop_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Resu
     let discover_item = MenuItemBuilder::with_id("discover", "Discover").build(app)?;
     let search_item = MenuItemBuilder::with_id("search", "Search & Add").build(app)?;
     let write_item = MenuItemBuilder::with_id("write", "Write Post").build(app)?;
+    let offline_item =
+        MenuItemBuilder::with_id("offline-reader", "Offline Reader / Switch Node").build(app)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
 
@@ -158,6 +75,7 @@ pub fn setup_desktop_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Resu
             &discover_item,
             &search_item,
             &write_item,
+            &offline_item,
             &separator,
             &quit_item,
         ])
@@ -179,11 +97,18 @@ pub fn setup_desktop_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Resu
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if id == "quit" {
-                app.state::<DesktopTrayState>().mark_quitting();
+                app.state::<AppPrefsState>().mark_quitting();
                 app.exit(0);
                 return;
             }
-            let Ok(target_route) = resolve_tray_action_url(id) else {
+            if id == "offline-reader" {
+                if let Some(main_window) = restore_main_window(app) {
+                    let _ = main_window.navigate(local_offline_reader_url());
+                }
+                return;
+            }
+            let active_origin = app.state::<AppPrefsState>().active_node_origin();
+            let Ok(target_route) = resolve_tray_action_url_for_origin(id, &active_origin) else {
                 return;
             };
             let Some(main_window) = restore_main_window(app) else {
@@ -192,15 +117,15 @@ pub fn setup_desktop_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Resu
             let target_url = match target_route {
                 Some(url_str) => Some(url_str),
                 None => {
-                    let already_on_touched = main_window
+                    let already_on_active = main_window
                         .url()
                         .ok()
-                        .map(|u| is_trusted_touched_origin(u.as_str()))
+                        .map(|u| is_same_node_origin(&u, &active_origin))
                         .unwrap_or(false);
-                    if already_on_touched {
+                    if already_on_active {
                         None
                     } else {
-                        validate_tray_route("/").ok()
+                        validate_tray_route_for_origin("/", &active_origin).ok()
                     }
                 }
             };
@@ -222,6 +147,6 @@ pub fn setup_desktop_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Resu
         })
         .build(app)?;
 
-    app.state::<DesktopTrayState>().mark_tray_ready();
+    app.state::<AppPrefsState>().mark_tray_ready();
     Ok(())
 }

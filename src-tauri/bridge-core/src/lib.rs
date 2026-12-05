@@ -2,7 +2,9 @@ use std::fmt;
 
 pub mod image_bridge;
 pub mod navigation;
+pub mod node_config;
 pub mod notification;
+pub mod offline_snapshot;
 pub mod poster_save;
 pub mod ssrf;
 pub mod text_bridge;
@@ -795,9 +797,22 @@ mod tests {
         let prefs_false = DesktopPrefs {
             minimize_to_tray: false,
             theme: Some(NativeTheme::Light),
+            active_node_origin: "https://node.example.com:8443".to_string(),
         };
         let serialized = serialize_desktop_prefs_json(&prefs_false);
         assert_eq!(parse_desktop_prefs_json(&serialized), prefs_false);
+
+        // Legacy desktop-prefs.json without activeNodeOrigin defaults cleanly to https://touched.page
+        let legacy = parse_desktop_prefs_json("{\"minimizeToTray\":false,\"theme\":\"light\"}");
+        assert_eq!(legacy.minimize_to_tray, false);
+        assert_eq!(legacy.theme, Some(NativeTheme::Light));
+        assert_eq!(legacy.active_node_origin, "https://touched.page");
+
+        // Tampered activeNodeOrigin falls back cleanly to official origin
+        let tampered = parse_desktop_prefs_json(
+            "{\"minimizeToTray\":true,\"activeNodeOrigin\":\"javascript:alert(1)\"}",
+        );
+        assert_eq!(tampered.active_node_origin, "https://touched.page");
 
         let prefs_path = std::env::temp_dir()
             .join(format!("touched_desktop_prefs_test_{}", std::process::id()))
@@ -810,10 +825,314 @@ mod tests {
         let prefs_true_dark = DesktopPrefs {
             minimize_to_tray: true,
             theme: Some(NativeTheme::Dark),
+            active_node_origin: "http://127.0.0.1:4411".to_string(),
         };
         write_desktop_prefs(&prefs_path, &prefs_true_dark).unwrap();
         assert_eq!(read_desktop_prefs(&prefs_path), prefs_true_dark);
 
         let _ = std::fs::remove_dir_all(prefs_path.parent().unwrap());
+    }
+
+    #[test]
+    fn validates_node_origins_and_dynamic_navigation_classification() {
+        use crate::navigation::{
+            classify_webview_navigation_for_origin, resolve_tray_action_url_for_origin,
+            NavigationDecision,
+        };
+        use crate::node_config::{is_local_tauri_origin, validate_node_origin};
+
+        assert_eq!(
+            validate_node_origin("https://touched.page").unwrap(),
+            "https://touched.page"
+        );
+        assert_eq!(
+            validate_node_origin("  HTTPS://My-Node.Example.COM/  ").unwrap(),
+            "https://my-node.example.com"
+        );
+        assert_eq!(
+            validate_node_origin("https://node.example.com:8443").unwrap(),
+            "https://node.example.com:8443"
+        );
+        assert_eq!(
+            validate_node_origin("https://nas.local:4411").unwrap(),
+            "https://nas.local:4411"
+        );
+        assert_eq!(
+            validate_node_origin("https://192.168.1.25:4411").unwrap(),
+            "https://192.168.1.25:4411"
+        );
+        assert_eq!(
+            validate_node_origin("http://127.0.0.1:4411").unwrap(),
+            "http://127.0.0.1:4411"
+        );
+        assert_eq!(
+            validate_node_origin("http://LOCALHOST:4411/").unwrap(),
+            "http://localhost:4411"
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "http://example.com",
+            "http://example.com:4411",
+            "http://touched.page",
+            "http://192.168.1.25:4411",
+            "http://127.0.0.1",
+            "http://localhost",
+            "http://127.0.0.1:0",
+            "https://touched.page:8443",
+            "https://node.example.com/path",
+            "https://node.example.com/?a=1",
+            "https://node.example.com/#frag",
+            "https://user:pass@node.example.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ftp://node.example.com",
+            "not-a-url",
+            "https://node..example.com",
+        ] {
+            assert!(
+                validate_node_origin(invalid).is_err(),
+                "expected node origin {invalid:?} to be rejected"
+            );
+        }
+
+        // Local tauri origin detection
+        assert!(is_local_tauri_origin("tauri://localhost/index.html"));
+        assert!(is_local_tauri_origin("http://tauri.localhost/index.html?mode=offline"));
+        assert!(is_local_tauri_origin("https://tauri.localhost/index.html"));
+        assert!(!is_local_tauri_origin("https://touched.page/"));
+        assert!(!is_local_tauri_origin("tauri://evil.example/index.html"));
+        assert!(!is_local_tauri_origin("http://tauri.localhost:8080/index.html"));
+
+        // Dynamic navigation for custom https self-hosted node
+        let custom_https = "https://my-node.example:8443";
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://my-node.example:8443/@me?tab=library").unwrap(),
+                custom_https
+            ),
+            NavigationDecision::InApp
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://github.com/login/oauth/authorize").unwrap(),
+                custom_https
+            ),
+            NavigationDecision::InApp
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://store.steampowered.com/app/1091500").unwrap(),
+                custom_https
+            ),
+            NavigationDecision::ExternalBrowser
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://my-node.example:9999/@me").unwrap(),
+                custom_https
+            ),
+            NavigationDecision::Block
+        );
+
+        // Dynamic navigation for loopback http self-hosted node
+        let local_http = "http://127.0.0.1:4411";
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("http://127.0.0.1:4411/@me").unwrap(),
+                local_http
+            ),
+            NavigationDecision::InApp
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("http://127.0.0.1:9999/admin").unwrap(),
+                local_http
+            ),
+            NavigationDecision::Block
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://bgm.tv/subject/1").unwrap(),
+                local_http
+            ),
+            NavigationDecision::ExternalBrowser
+        );
+
+        // Tray routes follow active node origin
+        assert_eq!(
+            resolve_tray_action_url_for_origin("search", custom_https)
+                .unwrap()
+                .as_deref(),
+            Some("https://my-node.example:8443/works/search")
+        );
+        assert_eq!(
+            resolve_tray_action_url_for_origin("write", local_http)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:4411/write")
+        );
+    }
+
+    #[tokio::test]
+    async fn probes_loopback_node_health_and_rejects_invalid_responses() {
+        use crate::node_config::probe_node_health;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // Invalid origin rejected before network
+        assert!(probe_node_health("http://example.com").await.is_err());
+        assert!(probe_node_health("javascript:alert(1)").await.is_err());
+
+        // Healthy loopback /healthz server
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"ok":true,"mode":"personal-node","storage":"pglite"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let origin = format!("http://127.0.0.1:{}", addr.port());
+        let health = probe_node_health(&origin).await.unwrap();
+        assert_eq!(health.ok, true);
+        assert_eq!(health.origin, origin);
+        assert_eq!(health.mode.as_deref(), Some("personal-node"));
+        assert_eq!(health.storage.as_deref(), Some("pglite"));
+        server_task.await.unwrap();
+
+        // Unhealthy ok:false JSON rejected
+        let bad_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_addr = bad_listener.local_addr().unwrap();
+        let bad_task = tokio::spawn(async move {
+            let (mut socket, _) = bad_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"ok":false}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let bad_origin = format!("http://127.0.0.1:{}", bad_addr.port());
+        assert!(probe_node_health(&bad_origin).await.is_err());
+        bad_task.await.unwrap();
+    }
+
+    #[test]
+    fn validates_sanitizes_and_persists_offline_snapshot_atomically() {
+        use crate::offline_snapshot::{
+            read_offline_snapshot, read_offline_snapshot_meta,
+            validate_and_sanitize_offline_snapshot, write_offline_snapshot_atomic,
+            MAX_OFFLINE_SNAPSHOT_BYTES,
+        };
+
+        let sample = r###"{
+          "version": 1,
+          "syncedAt": "2026-12-05T21:30:00.000Z",
+          "nodeOrigin": "https://touched.page/",
+          "profile": {
+            "handle": "lin",
+            "displayName": "Lin",
+            "bio": "Games & books.",
+            "extraIgnored": "should-be-stripped"
+          },
+          "works": [
+            {
+              "publicId": "k7m4p9x2",
+              "title": "Disco Elysium",
+              "category": "game",
+              "rating": 5,
+              "tierLabel": "夯",
+              "statusText": "二周目通关",
+              "summaryNote": "第一行引言\n详细评语",
+              "updatedAt": "2026-12-05T10:00:00.000Z",
+              "extraField": 123
+            }
+          ],
+          "posts": [
+            {
+              "slug": "winter-notes",
+              "title": "冬日阅读笔记",
+              "summary": "三本书的笔记",
+              "publishedAt": "2026-12-04T08:00:00.000Z",
+              "bodyMarkdown": "## 标题\n\n正文内容"
+            }
+          ],
+          "unexpectedTopLevel": "stripped"
+        }"###;
+
+        let sanitized = validate_and_sanitize_offline_snapshot(sample).unwrap();
+        assert_eq!(sanitized.version, 1);
+        assert_eq!(sanitized.node_origin, "https://touched.page");
+        assert_eq!(sanitized.profile.handle, "lin");
+        assert_eq!(sanitized.works.len(), 1);
+        assert_eq!(sanitized.works[0].rating, Some(5));
+        assert_eq!(sanitized.posts.len(), 1);
+        let reserialized = serde_json::to_string(&sanitized).unwrap();
+        assert!(!reserialized.contains("extraIgnored"));
+        assert!(!reserialized.contains("extraField"));
+        assert!(!reserialized.contains("unexpectedTopLevel"));
+
+        // Rejects secret keys, tokens, cookies, emails anywhere in the JSON tree
+        for forbidden_json in [
+            r#"{"version":1,"syncedAt":"2026-12-05T00:00:00Z","nodeOrigin":"https://touched.page","profile":{"handle":"lin","displayName":"Lin","bio":"","email":"a@b.com"},"works":[],"posts":[]}"#,
+            r#"{"version":1,"syncedAt":"2026-12-05T00:00:00Z","nodeOrigin":"https://touched.page","profile":{"handle":"lin","displayName":"Lin","bio":""},"works":[],"posts":[],"apiKey":"tp_live_123"}"#,
+            r#"{"version":1,"syncedAt":"2026-12-05T00:00:00Z","nodeOrigin":"https://touched.page","profile":{"handle":"lin","displayName":"Lin","bio":""},"works":[{"publicId":"a","title":"b","cookie":"sess=1"}],"posts":[]}"#,
+            r#"{"version":1,"syncedAt":"2026-12-05T00:00:00Z","nodeOrigin":"https://touched.page","profile":{"handle":"lin","displayName":"Lin","bio":""},"works":[],"posts":[{"slug":"a","title":"b","accessToken":"secret"}]}"#,
+        ] {
+            assert!(
+                validate_and_sanitize_offline_snapshot(forbidden_json).is_err(),
+                "expected secret payload to be rejected"
+            );
+        }
+
+        // Rejects wrong version, invalid rating, and > 4MB payload
+        assert!(validate_and_sanitize_offline_snapshot(
+            r#"{"version":2,"syncedAt":"2026-12-05T00:00:00Z","nodeOrigin":"https://touched.page","profile":{"handle":"lin","displayName":"","bio":""},"works":[],"posts":[]}"#
+        )
+        .is_err());
+        assert!(validate_and_sanitize_offline_snapshot(
+            r#"{"version":1,"syncedAt":"2026-12-05T00:00:00Z","nodeOrigin":"https://touched.page","profile":{"handle":"lin","displayName":"","bio":""},"works":[{"publicId":"a","title":"b","rating":6}],"posts":[]}"#
+        )
+        .is_err());
+        let oversized = " ".repeat(MAX_OFFLINE_SNAPSHOT_BYTES + 1);
+        assert!(validate_and_sanitize_offline_snapshot(&oversized).is_err());
+
+        // Atomic persistence + 0600 Unix permissions + meta readout
+        let snap_path = std::env::temp_dir()
+            .join(format!("touched_offline_snap_test_{}", std::process::id()))
+            .join("offline-snapshot.json");
+        assert!(!read_offline_snapshot_meta(&snap_path).exists);
+        assert_eq!(read_offline_snapshot(&snap_path).unwrap(), None);
+
+        let meta = write_offline_snapshot_atomic(&snap_path, &sanitized).unwrap();
+        assert!(meta.exists);
+        assert_eq!(meta.works_count, 1);
+        assert_eq!(meta.posts_count, 1);
+        assert!(meta.bytes > 0);
+        assert_eq!(read_offline_snapshot(&snap_path).unwrap(), Some(sanitized));
+        assert_eq!(read_offline_snapshot_meta(&snap_path), meta);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&snap_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "expected 0600 file permissions on offline snapshot");
+        }
+
+        let _ = std::fs::remove_dir_all(snap_path.parent().unwrap());
     }
 }

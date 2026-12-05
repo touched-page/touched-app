@@ -69,12 +69,21 @@ test('patchAndroidManifest enforces singleTask and injects ACTION_SEND idempoten
   );
 });
 
-test('patchMainActivity injects cold/warm ACTION_SEND routing with Uri.Builder encoding idempotently', () => {
+test('patchMainActivity injects ACTION_SEND routing and Android back-gesture WebView history navigation idempotently', () => {
   const first = patchMainActivity(SAMPLE_TAURI_ACTIVITY);
   assert.equal(first.changed, true);
   assert.ok(first.source.includes(ANDROID_SHARE_MARKER));
   assert.ok(first.source.includes('package page.touched.app'));
   assert.ok(first.source.includes('enableEdgeToEdge()'));
+  assert.ok(first.source.includes('import androidx.activity.OnBackPressedCallback'));
+  assert.ok(first.source.includes('onBackPressedDispatcher.addCallback('));
+  assert.ok(first.source.includes('object : OnBackPressedCallback(true)'));
+  assert.ok(first.source.includes('override fun handleOnBackPressed()'));
+  assert.ok(first.source.includes('webView.canGoBack()'));
+  assert.ok(first.source.includes('webView.goBack()'));
+  assert.ok(first.source.includes('isEnabled = false'));
+  assert.ok(first.source.includes('onBackPressedDispatcher.onBackPressed()'));
+  assert.ok(first.source.includes('isEnabled = true'));
   assert.ok(first.source.includes('override fun onCreate(savedInstanceState: Bundle?)'));
   assert.ok(first.source.includes('override fun onNewIntent(intent: Intent)'));
   assert.ok(first.source.includes('override fun onWebViewCreate(webView: WebView)'));
@@ -89,6 +98,13 @@ test('patchMainActivity injects cold/warm ACTION_SEND routing with Uri.Builder e
   const second = patchMainActivity(first.source);
   assert.equal(second.changed, false);
   assert.equal(second.source, first.source);
+
+  // Upgrades a legacy v1 patched MainActivity cleanly to v2 with OnBackPressedCallback
+  const legacyV1 = first.source.replace(ANDROID_SHARE_MARKER, '// touched-android-share-target:v1');
+  const upgraded = patchMainActivity(legacyV1);
+  assert.equal(upgraded.changed, true);
+  assert.ok(upgraded.source.includes(ANDROID_SHARE_MARKER));
+  assert.ok(upgraded.source.includes('OnBackPressedCallback'));
 });
 
 test('configureAndroidShare patches generated Android tree and is idempotent', () => {

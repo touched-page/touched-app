@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v1';
+export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v2';
 
 const SEND_INTENT_FILTER_SNIPPET = [
   '            <intent-filter>',
@@ -87,6 +87,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
@@ -102,7 +103,26 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    registerBackNavigationCallback()
     captureShareIntent(intent)
+  }
+
+  private fun registerBackNavigationCallback() {
+    onBackPressedDispatcher.addCallback(
+      this,
+      object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+          val webView = activeWebView
+          if (webView != null && webView.canGoBack()) {
+            webView.goBack()
+          } else {
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+          }
+        }
+      },
+    )
   }
 
   override fun onNewIntent(intent: Intent) {

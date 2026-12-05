@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local-offline",
+  "description": "Minimal local-only capability granting only safe offline reader and node picker commands to the bundled fallback page",
+  "windows": ["main"],
+  "local": true,
+  "permissions": [
+    "allow-get-active-node",
+    "allow-set-active-node",
+    "allow-probe-node-health",
+    "allow-get-offline-snapshot",
+    "allow-open-active-node",
+    "allow-get-native-theme"
+  ]
+}

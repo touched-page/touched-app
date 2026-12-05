@@ -4,11 +4,14 @@ use std::path::Path;
 use url::Url;
 
 use crate::{
-    ssrf::{is_trusted_touched_origin, validate_https_public_url},
+    node_config::{
+        is_same_node_host_only, is_same_node_origin, validate_node_origin, DEFAULT_NODE_ORIGIN,
+    },
+    ssrf::validate_https_public_url,
     BridgeError,
 };
 
-pub const TOUCHED_ORIGIN: &str = "https://touched.page";
+pub const TOUCHED_ORIGIN: &str = DEFAULT_NODE_ORIGIN;
 pub const DARK_WINDOW_BG_RGBA: [u8; 4] = [11, 15, 23, 255]; // #0B0F17
 pub const LIGHT_WINDOW_BG_RGBA: [u8; 4] = [248, 250, 252, 255]; // #F8FAFC
 
@@ -43,17 +46,21 @@ impl NativeTheme {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopPrefs {
     pub minimize_to_tray: bool,
     pub theme: Option<NativeTheme>,
+    pub active_node_origin: String,
 }
+
+pub type AppPrefs = DesktopPrefs;
 
 impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             minimize_to_tray: true,
             theme: None,
+            active_node_origin: TOUCHED_ORIGIN.to_string(),
         }
     }
 }
@@ -100,7 +107,13 @@ pub fn is_oauth_in_app_url(url: &Url) -> bool {
     false
 }
 
-pub fn classify_webview_navigation(url: &Url) -> NavigationDecision {
+pub fn classify_webview_navigation_for_origin(
+    url: &Url,
+    active_node_origin: &str,
+) -> NavigationDecision {
+    let canonical_active =
+        validate_node_origin(active_node_origin).unwrap_or_else(|_| TOUCHED_ORIGIN.to_string());
+
     match url.scheme() {
         "about" => {
             if url.as_str() == "about:blank" {
@@ -110,31 +123,51 @@ pub fn classify_webview_navigation(url: &Url) -> NavigationDecision {
             }
         }
         "tauri" => {
-            if matches!(url.host_str(), Some("localhost")) {
+            if matches!(url.host_str(), Some("localhost"))
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+            {
                 NavigationDecision::InApp
             } else {
                 NavigationDecision::Block
             }
         }
         "http" => {
-            if matches!(url.host_str(), Some("tauri.localhost")) {
-                NavigationDecision::InApp
-            } else {
-                NavigationDecision::Block
+            if matches!(url.host_str(), Some("tauri.localhost"))
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+            {
+                return NavigationDecision::InApp;
             }
+            if is_same_node_origin(url, &canonical_active) {
+                return NavigationDecision::InApp;
+            }
+            NavigationDecision::Block
         }
         "https" => {
-            if matches!(url.host_str(), Some("tauri.localhost")) && url.port().is_none() {
+            if matches!(url.host_str(), Some("tauri.localhost"))
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+            {
                 return NavigationDecision::InApp;
             }
-            if is_trusted_touched_origin(url.as_str()) {
+            if is_same_node_origin(url, &canonical_active) {
                 return NavigationDecision::InApp;
             }
-            // Reject non-standard ports or credentials targeting touched.page itself.
-            if let Some(host) = url.host_str() {
-                if host.trim_end_matches('.').eq_ignore_ascii_case("touched.page") {
-                    return NavigationDecision::Block;
+            // Reject non-standard ports or credentials targeting active node or touched.page.
+            if is_same_node_host_only(url, &canonical_active)
+                || url
+                    .host_str()
+                    .map(|h| h.trim_end_matches('.').eq_ignore_ascii_case("touched.page"))
+                    .unwrap_or(false)
+            {
+                if is_same_node_origin(url, TOUCHED_ORIGIN) {
+                    return NavigationDecision::ExternalBrowser;
                 }
+                return NavigationDecision::Block;
             }
             if is_oauth_in_app_url(url) {
                 return NavigationDecision::InApp;
@@ -149,7 +182,14 @@ pub fn classify_webview_navigation(url: &Url) -> NavigationDecision {
     }
 }
 
-pub fn validate_tray_route(raw_path: &str) -> Result<String, BridgeError> {
+pub fn classify_webview_navigation(url: &Url) -> NavigationDecision {
+    classify_webview_navigation_for_origin(url, TOUCHED_ORIGIN)
+}
+
+pub fn validate_tray_route_for_origin(
+    raw_path: &str,
+    active_node_origin: &str,
+) -> Result<String, BridgeError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty()
         || !trimmed.starts_with('/')
@@ -166,52 +206,86 @@ pub fn validate_tray_route(raw_path: &str) -> Result<String, BridgeError> {
         return Err(BridgeError::InvalidNavigation("tray_route_not_allowed"));
     }
 
-    let base = Url::parse(TOUCHED_ORIGIN)
+    let canonical_origin = validate_node_origin(active_node_origin)
+        .map_err(|_| BridgeError::InvalidNavigation("invalid_base_origin"))?;
+    let base = Url::parse(&canonical_origin)
         .map_err(|_| BridgeError::InvalidNavigation("invalid_base_origin"))?;
     let joined = base
         .join(trimmed)
         .map_err(|_| BridgeError::InvalidNavigation("malformed_tray_route"))?;
-    if !is_trusted_touched_origin(joined.as_str()) {
+    if !is_same_node_origin(&joined, &canonical_origin) {
         return Err(BridgeError::InvalidNavigation("untrusted_tray_origin"));
     }
     Ok(joined.to_string())
 }
 
-pub fn resolve_tray_action_url(action_id: &str) -> Result<Option<String>, BridgeError> {
+pub fn validate_tray_route(raw_path: &str) -> Result<String, BridgeError> {
+    validate_tray_route_for_origin(raw_path, TOUCHED_ORIGIN)
+}
+
+pub fn resolve_tray_action_url_for_origin(
+    action_id: &str,
+    active_node_origin: &str,
+) -> Result<Option<String>, BridgeError> {
     match action_id {
         "open" => Ok(None),
-        "discover" => validate_tray_route("/").map(Some),
-        "search" => validate_tray_route("/works/search").map(Some),
-        "write" => validate_tray_route("/write").map(Some),
+        "discover" => validate_tray_route_for_origin("/", active_node_origin).map(Some),
+        "search" => validate_tray_route_for_origin("/works/search", active_node_origin).map(Some),
+        "write" => validate_tray_route_for_origin("/write", active_node_origin).map(Some),
         _ => Err(BridgeError::InvalidNavigation("unknown_tray_action")),
     }
 }
 
+pub fn resolve_tray_action_url(action_id: &str) -> Result<Option<String>, BridgeError> {
+    resolve_tray_action_url_for_origin(action_id, TOUCHED_ORIGIN)
+}
+
 pub fn parse_desktop_prefs_json(raw: &str) -> DesktopPrefs {
     let mut prefs = DesktopPrefs::default();
-    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.contains("\"minimizeToTray\":false") {
-        prefs.minimize_to_tray = false;
-    } else if compact.contains("\"minimizeToTray\":true") {
-        prefs.minimize_to_tray = true;
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return prefs;
+    };
+    let Some(obj) = val.as_object() else {
+        return prefs;
+    };
+    if let Some(flag) = obj.get("minimizeToTray").and_then(|v| v.as_bool()) {
+        prefs.minimize_to_tray = flag;
     }
-    if compact.contains("\"theme\":\"light\"") {
-        prefs.theme = Some(NativeTheme::Light);
-    } else if compact.contains("\"theme\":\"dark\"") {
-        prefs.theme = Some(NativeTheme::Dark);
+    if let Some(theme_str) = obj.get("theme").and_then(|v| v.as_str()) {
+        if let Ok(theme) = parse_native_theme(theme_str) {
+            prefs.theme = Some(theme);
+        }
+    }
+    if let Some(origin_str) = obj.get("activeNodeOrigin").and_then(|v| v.as_str()) {
+        if let Ok(valid_origin) = validate_node_origin(origin_str) {
+            prefs.active_node_origin = valid_origin;
+        }
     }
     prefs
 }
 
 pub fn serialize_desktop_prefs_json(prefs: &DesktopPrefs) -> String {
-    match prefs.theme {
-        Some(theme) => format!(
-            "{{\"minimizeToTray\":{},\"theme\":\"{}\"}}\n",
-            prefs.minimize_to_tray,
-            theme.as_str()
-        ),
-        None => format!("{{\"minimizeToTray\":{}}}\n", prefs.minimize_to_tray),
+    let safe_origin = validate_node_origin(&prefs.active_node_origin)
+        .unwrap_or_else(|_| TOUCHED_ORIGIN.to_string());
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "minimizeToTray".to_string(),
+        serde_json::Value::Bool(prefs.minimize_to_tray),
+    );
+    if let Some(theme) = prefs.theme {
+        map.insert(
+            "theme".to_string(),
+            serde_json::Value::String(theme.as_str().to_string()),
+        );
     }
+    map.insert(
+        "activeNodeOrigin".to_string(),
+        serde_json::Value::String(safe_origin),
+    );
+    format!(
+        "{}\n",
+        serde_json::Value::Object(map)
+    )
 }
 
 pub fn read_desktop_prefs(path: &Path) -> DesktopPrefs {
@@ -231,8 +305,9 @@ pub fn write_desktop_prefs(path: &Path, prefs: &DesktopPrefs) -> Result<(), Brid
         .map_err(|err| BridgeError::IoFailed(err.to_string()))?;
     if let Err(rename_err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        fs::write(path, payload.as_bytes())
-            .map_err(|write_err| BridgeError::IoFailed(format!("{rename_err}; fallback: {write_err}")))?;
+        fs::write(path, payload.as_bytes()).map_err(|write_err| {
+            BridgeError::IoFailed(format!("{rename_err}; fallback: {write_err}"))
+        })?;
     }
     Ok(())
 }

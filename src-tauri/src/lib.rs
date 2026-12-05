@@ -1,3 +1,4 @@
+mod app_state;
 #[cfg(desktop)]
 mod tray;
 
@@ -16,13 +17,22 @@ use touched_app_bridge::poster_save::write_poster_png_to_path;
 use touched_app_bridge::{
     generate_bridge_nonce,
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
-    navigation::{classify_webview_navigation, parse_native_theme, NavigationDecision},
+    navigation::{
+        classify_webview_navigation_for_origin, parse_native_theme, NavigationDecision,
+    },
+    node_config::{
+        is_local_tauri_origin, probe_node_health as probe_node_health_core, validate_node_origin,
+        NodeHealthResult,
+    },
     notification::{validate_notification_payload, validate_notification_url},
+    offline_snapshot::{OfflineSnapshotMeta, OfflineSnapshotV1},
     poster_save::{decode_and_validate_poster_png, sanitize_poster_filename},
     ssrf::is_trusted_touched_origin,
     text_bridge::{fetch_public_text as fetch_public_text_core, PublicTextOptions},
     verify_bridge_nonce,
 };
+
+use app_state::{local_offline_reader_url, AppPrefsState};
 
 struct BridgeNonceState(String);
 
@@ -45,6 +55,37 @@ fn verify_trusted_bridge_call<R: tauri::Runtime>(
     }
     let current_url = webview.url().map_err(|_| "untrusted_origin".to_string())?;
     if !is_trusted_touched_origin(current_url.as_str()) {
+        return Err("untrusted_origin".to_string());
+    }
+    Ok(())
+}
+
+fn verify_local_offline_call<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    nonce_state: &BridgeNonceState,
+    bridge_nonce: &str,
+) -> Result<(), String> {
+    if !verify_bridge_nonce(&nonce_state.0, bridge_nonce) {
+        return Err("invalid_bridge_nonce".to_string());
+    }
+    let current_url = webview.url().map_err(|_| "untrusted_origin".to_string())?;
+    if !is_local_tauri_origin(current_url.as_str()) {
+        return Err("untrusted_origin".to_string());
+    }
+    Ok(())
+}
+
+fn verify_touched_or_local_call<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    nonce_state: &BridgeNonceState,
+    bridge_nonce: &str,
+) -> Result<(), String> {
+    if !verify_bridge_nonce(&nonce_state.0, bridge_nonce) {
+        return Err("invalid_bridge_nonce".to_string());
+    }
+    let current_url = webview.url().map_err(|_| "untrusted_origin".to_string())?;
+    let raw = current_url.as_str();
+    if !is_trusted_touched_origin(raw) && !is_local_tauri_origin(raw) {
         return Err("untrusted_origin".to_string());
     }
     Ok(())
@@ -81,6 +122,8 @@ fn build_bridge_init_script(nonce: &str) -> String {
         ""
     } else {
         r#"
+(function () {
+  if (window.top !== window.self || window.parent !== window.self) return;
   window.addEventListener('click', function (ev) {
     if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     var path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
@@ -105,19 +148,74 @@ fn build_bridge_init_script(nonce: &str) -> String {
       console.warn('[touched] External link route skipped:', err);
     }
   });
+})();
 "#
     };
 
     format!(
-        r#"
+        r#"{mobile_blank_link_hook}
 (function () {{
   if (window.top !== window.self || window.parent !== window.self) return;
-  if (window.location.origin !== 'https://touched.page') return;
   if (window.__TOUCHED_TAURI_BRIDGE__ || window.__TAURI__) return;
   var internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== 'function') return;
   var rawInvoke = internals.invoke.bind(internals);
   var bridgeNonce = {nonce_json};
+  var origin = window.location.origin;
+
+  var isLocalOrigin =
+    origin === 'tauri://localhost' ||
+    origin === 'http://tauri.localhost' ||
+    origin === 'https://tauri.localhost';
+
+  if (isLocalOrigin) {{
+    var localCommands = Object.freeze({{
+      get_active_node: true,
+      set_active_node: true,
+      probe_node_health: true,
+      get_offline_snapshot: true,
+      open_active_node: true,
+      get_native_theme: true,
+    }});
+
+    function localInvoke(cmd, payload) {{
+      if (window.top !== window.self || window.parent !== window.self) {{
+        return Promise.reject(new Error('untrusted_frame'));
+      }}
+      var cur = window.location.origin;
+      if (cur !== 'tauri://localhost' && cur !== 'http://tauri.localhost' && cur !== 'https://tauri.localhost') {{
+        return Promise.reject(new Error('untrusted_origin'));
+      }}
+      if (!Object.prototype.hasOwnProperty.call(localCommands, cmd)) {{
+        return Promise.reject(new Error('command_not_allowed'));
+      }}
+      var args = Object.create(null);
+      if (payload && typeof payload === 'object') {{
+        for (var k in payload) {{
+          if (Object.prototype.hasOwnProperty.call(payload, k) && k !== 'bridgeNonce') {{
+            args[k] = payload[k];
+          }}
+        }}
+      }}
+      args.bridgeNonce = bridgeNonce;
+      return rawInvoke(cmd, args);
+    }}
+
+    Object.defineProperty(window, '__TAURI__', {{
+      value: Object.freeze({{
+        core: Object.freeze({{
+          invoke: localInvoke,
+        }}),
+      }}),
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    }});
+    return;
+  }}
+
+  if (origin !== 'https://touched.page') return;
+
   var allowedCommands = Object.freeze({{
     fetch_image_data_url: true,
     fetch_public_text: true,
@@ -126,6 +224,12 @@ fn build_bridge_init_script(nonce: &str) -> String {
     request_notification_permission: true,
     send_native_notification: true,
     set_native_theme: true,
+    get_active_node: true,
+    set_active_node: true,
+    probe_node_health: true,
+    save_offline_snapshot: true,
+    get_offline_snapshot_meta: true,
+    open_offline_reader: true,
 {desktop_allowed_cmds}  }});
 
   function bridgeInvoke(cmd, payload) {{
@@ -205,12 +309,36 @@ fn build_bridge_init_script(nonce: &str) -> String {
       setNativeTheme: function (theme) {{
         return bridgeInvoke('set_native_theme', {{ theme: String(theme || '') }});
       }},
+      getActiveNode: function () {{
+        return bridgeInvoke('get_active_node', {{}});
+      }},
+      setActiveNode: function (origin, navigate) {{
+        return bridgeInvoke('set_active_node', {{
+          origin: String(origin || ''),
+          navigate: Boolean(navigate),
+        }});
+      }},
+      probeNodeHealth: function (origin) {{
+        return bridgeInvoke('probe_node_health', {{ origin: String(origin || '') }});
+      }},
+      saveOfflineSnapshot: function (snapshotJson) {{
+        var serialized = typeof snapshotJson === 'string'
+          ? snapshotJson
+          : JSON.stringify(snapshotJson || {{}});
+        return bridgeInvoke('save_offline_snapshot', {{ snapshotJson: serialized }});
+      }},
+      getOfflineSnapshotMeta: function () {{
+        return bridgeInvoke('get_offline_snapshot_meta', {{}});
+      }},
+      openOfflineReader: function () {{
+        return bridgeInvoke('open_offline_reader', {{}});
+      }},
 {desktop_bridge_methods}    }}),
     enumerable: false,
     configurable: false,
     writable: false,
   }});
-{mobile_blank_link_hook}}})();
+}})();
 "#
     )
 }
@@ -428,15 +556,27 @@ fn set_native_theme<R: tauri::Runtime>(
 ) -> Result<(), String> {
     verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
     let parsed = parse_native_theme(&theme).map_err(|err| err.to_string())?;
+    app.state::<AppPrefsState>().set_theme(parsed);
     #[cfg(desktop)]
     {
         let window = webview.window();
         tray::apply_window_theme(&window, &webview, parsed);
-        app.state::<tray::DesktopTrayState>().set_theme(parsed);
     }
-    #[cfg(not(desktop))]
-    let _ = (&app, parsed);
     Ok(())
+}
+
+#[tauri::command]
+fn get_native_theme<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<Option<String>, String> {
+    verify_local_offline_call(&webview, &nonce_state, &bridge_nonce)?;
+    Ok(app
+        .state::<AppPrefsState>()
+        .current_theme()
+        .map(|t| t.as_str().to_string()))
 }
 
 #[tauri::command]
@@ -449,7 +589,7 @@ fn get_minimize_to_tray<R: tauri::Runtime>(
     verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
     #[cfg(desktop)]
     {
-        Ok(app.state::<tray::DesktopTrayState>().minimize_to_tray())
+        Ok(app.state::<AppPrefsState>().minimize_to_tray())
     }
     #[cfg(not(desktop))]
     {
@@ -469,14 +609,121 @@ fn set_minimize_to_tray<R: tauri::Runtime>(
     verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
     #[cfg(desktop)]
     {
-        app.state::<tray::DesktopTrayState>()
-            .set_minimize_to_tray(enabled)
+        app.state::<AppPrefsState>().set_minimize_to_tray(enabled)
     }
     #[cfg(not(desktop))]
     {
         let _ = (&app, enabled);
         Err("desktop_only".to_string())
     }
+}
+
+#[tauri::command]
+fn get_active_node<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<String, String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    Ok(app.state::<AppPrefsState>().active_node_origin())
+}
+
+#[tauri::command]
+fn set_active_node<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    origin: String,
+    navigate: Option<bool>,
+) -> Result<String, String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    let canonical = app.state::<AppPrefsState>().set_active_node_origin(&origin)?;
+    if navigate.unwrap_or(false) {
+        let parsed = tauri::Url::parse(&canonical)
+            .map_err(|_| "invalid_node_origin: malformed url".to_string())?;
+        webview
+            .navigate(parsed)
+            .map_err(|err| format!("navigate_failed: {err}"))?;
+    }
+    Ok(canonical)
+}
+
+#[tauri::command]
+async fn probe_node_health<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    origin: String,
+) -> Result<NodeHealthResult, String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    probe_node_health_core(&origin).await
+}
+
+#[tauri::command]
+fn save_offline_snapshot<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    snapshot_json: String,
+) -> Result<OfflineSnapshotMeta, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    app.state::<AppPrefsState>()
+        .save_offline_snapshot(&snapshot_json)
+}
+
+#[tauri::command]
+fn get_offline_snapshot_meta<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<OfflineSnapshotMeta, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    Ok(app.state::<AppPrefsState>().read_offline_snapshot_meta())
+}
+
+#[tauri::command]
+fn open_offline_reader<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<(), String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    webview
+        .navigate(local_offline_reader_url())
+        .map_err(|err| format!("navigate_failed: {err}"))
+}
+
+#[tauri::command]
+fn get_offline_snapshot<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<Option<OfflineSnapshotV1>, String> {
+    verify_local_offline_call(&webview, &nonce_state, &bridge_nonce)?;
+    app.state::<AppPrefsState>().read_offline_snapshot()
+}
+
+#[tauri::command]
+fn open_active_node<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<String, String> {
+    verify_local_offline_call(&webview, &nonce_state, &bridge_nonce)?;
+    let origin = app.state::<AppPrefsState>().active_node_origin();
+    let canonical = validate_node_origin(&origin)?;
+    let parsed = tauri::Url::parse(&canonical)
+        .map_err(|_| "invalid_node_origin: malformed url".to_string())?;
+    webview
+        .navigate(parsed)
+        .map_err(|err| format!("navigate_failed: {err}"))?;
+    Ok(canonical)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -495,11 +742,8 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
-            #[cfg(desktop)]
-            {
-                let tray_state = tray::DesktopTrayState::load(app.handle());
-                app.manage(tray_state);
-            }
+            let prefs_state = AppPrefsState::load(app.handle());
+            app.manage(prefs_state);
 
             let window_config = app
                 .config()
@@ -512,19 +756,22 @@ pub fn run() {
             let nav_handle = app.handle().clone();
             let mut window_builder =
                 tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
-                    .on_navigation(move |url| match classify_webview_navigation(url) {
-                        NavigationDecision::InApp => true,
-                        NavigationDecision::ExternalBrowser => {
-                            if let Err(err) =
-                                nav_handle.opener().open_url(url.as_str(), None::<&str>)
-                            {
-                                eprintln!(
-                                    "[touched] Failed to open external URL in system browser: {err}"
-                                );
+                    .on_navigation(move |url| {
+                        let active_origin = nav_handle.state::<AppPrefsState>().active_node_origin();
+                        match classify_webview_navigation_for_origin(url, &active_origin) {
+                            NavigationDecision::InApp => true,
+                            NavigationDecision::ExternalBrowser => {
+                                if let Err(err) =
+                                    nav_handle.opener().open_url(url.as_str(), None::<&str>)
+                                {
+                                    eprintln!(
+                                        "[touched] Failed to open external URL in system browser: {err}"
+                                    );
+                                }
+                                false
                             }
-                            false
+                            NavigationDecision::Block => false,
                         }
-                        NavigationDecision::Block => false,
                     })
                     .initialization_script(init_script);
 
@@ -532,7 +779,9 @@ pub fn run() {
             {
                 let new_win_handle = app.handle().clone();
                 window_builder = window_builder.on_new_window(move |url, _features| {
-                    match classify_webview_navigation(&url) {
+                    let active_origin =
+                        new_win_handle.state::<AppPrefsState>().active_node_origin();
+                    match classify_webview_navigation_for_origin(&url, &active_origin) {
                         NavigationDecision::InApp => {
                             if let Some(main_window) = new_win_handle.get_webview_window("main") {
                                 let _ = main_window.navigate(url);
@@ -552,7 +801,7 @@ pub fn run() {
                     tauri::webview::NewWindowResponse::Deny
                 });
 
-                let initial_theme = app.state::<tray::DesktopTrayState>().current_theme();
+                let initial_theme = app.state::<AppPrefsState>().current_theme();
                 let initial_bg = initial_theme
                     .map(|t| t.background_rgba())
                     .unwrap_or(touched_app_bridge::navigation::DARK_WINDOW_BG_RGBA);
@@ -619,8 +868,17 @@ pub fn run() {
             request_notification_permission,
             send_native_notification,
             set_native_theme,
+            get_native_theme,
             get_minimize_to_tray,
-            set_minimize_to_tray
+            set_minimize_to_tray,
+            get_active_node,
+            set_active_node,
+            probe_node_health,
+            save_offline_snapshot,
+            get_offline_snapshot_meta,
+            open_offline_reader,
+            get_offline_snapshot,
+            open_active_node
         ])
         .build(tauri::generate_context!())
         .expect("error while building touched application");
