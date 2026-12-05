@@ -1,6 +1,7 @@
 use std::fmt;
 
 pub mod image_bridge;
+pub mod navigation;
 pub mod notification;
 pub mod poster_save;
 pub mod ssrf;
@@ -19,6 +20,8 @@ pub enum BridgeError {
     InvalidBase64,
     InvalidPngSignature,
     InvalidNotificationPayload(&'static str),
+    InvalidNavigation(&'static str),
+    InvalidTheme(&'static str),
     IoFailed(String),
 }
 
@@ -38,6 +41,8 @@ impl fmt::Display for BridgeError {
             Self::InvalidNotificationPayload(msg) => {
                 write!(f, "invalid_notification_payload: {msg}")
             }
+            Self::InvalidNavigation(msg) => write!(f, "invalid_navigation: {msg}"),
+            Self::InvalidTheme(msg) => write!(f, "invalid_theme: {msg}"),
             Self::IoFailed(msg) => write!(f, "io_failed: {msg}"),
         }
     }
@@ -599,5 +604,216 @@ mod tests {
         let no_url = validate_notification_payload("touched.page", "New follower", Some("   "), None)
             .unwrap();
         assert_eq!(no_url.url, None);
+    }
+
+    #[test]
+    fn classifies_in_app_oauth_external_browser_and_blocked_navigation() {
+        use crate::navigation::{classify_webview_navigation, is_oauth_in_app_url, NavigationDecision};
+
+        let in_app_urls = [
+            "https://touched.page/",
+            "https://touched.page/@alice?tab=library",
+            "https://touched.page/works/search",
+            "https://touched.page/share?text=hello",
+            "https://connect.linux.do/oauth2/authorize?client_id=abc",
+            "https://linux.do/login",
+            "https://linux.do/session/sso",
+            "https://github.com/login",
+            "https://github.com/login/oauth/authorize?client_id=abc",
+            "https://github.com/session",
+            "https://github.com/sessions/two-factor/app",
+            "https://github.com/sessions/verified-device",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc",
+            "https://lh3.googleusercontent.com/a/example",
+            "https://accounts.youtube.com/accounts/SetSID",
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/index.html",
+            "about:blank",
+        ];
+        for raw in in_app_urls {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert_eq!(
+                classify_webview_navigation(&parsed),
+                NavigationDecision::InApp,
+                "expected {raw} to stay InApp"
+            );
+        }
+
+        assert!(is_oauth_in_app_url(
+            &url::Url::parse("https://connect.linux.do/oauth2/authorize").unwrap()
+        ));
+        assert!(is_oauth_in_app_url(
+            &url::Url::parse("https://github.com/login/oauth/authorize").unwrap()
+        ));
+        assert!(!is_oauth_in_app_url(
+            &url::Url::parse("https://github.com/touched-page/touched-app/issues").unwrap()
+        ));
+        assert!(!is_oauth_in_app_url(
+            &url::Url::parse("https://github.com/login-fake").unwrap()
+        ));
+        assert!(!is_oauth_in_app_url(
+            &url::Url::parse("https://evil-linux.do/login").unwrap()
+        ));
+
+        let external_urls = [
+            "https://store.steampowered.com/app/1091500/Cyberpunk_2077/",
+            "https://bgm.tv/subject/400602",
+            "https://book.douban.com/subject/2567698/",
+            "https://neodb.social/book/7OGqnJkxiQZImAxD9aAgMr",
+            "https://www.xbox.com/en-US/games/store/foo/9NBLGGH4NNS1",
+            "https://github.com/touched-page/touched-app/issues",
+            "https://github.com/touched-page/touched-frontend",
+            "https://blog.example.org/posts/hello",
+        ];
+        for raw in external_urls {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert_eq!(
+                classify_webview_navigation(&parsed),
+                NavigationDecision::ExternalBrowser,
+                "expected {raw} to open in ExternalBrowser"
+            );
+            assert!(
+                !is_allowed_webview_navigation(&parsed),
+                "external URL {raw} must not be classified as InApp"
+            );
+        }
+
+        let blocked_urls = [
+            "http://touched.page/",
+            "http://example.com/",
+            "https://touched.page:8443/",
+            "https://user:pass@touched.page/",
+            "https://user:pass@example.com/",
+            "https://127.0.0.1/admin",
+            "https://localhost:3000/",
+            "https://169.254.169.254/latest/meta-data/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "mailto:test@example.com",
+            "tauri://evil.example/index.html",
+            "about:srcdoc",
+        ];
+        for raw in blocked_urls {
+            let parsed = url::Url::parse(raw).unwrap();
+            assert_eq!(
+                classify_webview_navigation(&parsed),
+                NavigationDecision::Block,
+                "expected {raw} to be Blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_tray_routes_and_actions_strictly() {
+        use crate::navigation::{resolve_tray_action_url, validate_tray_route};
+
+        assert_eq!(validate_tray_route("/").unwrap(), "https://touched.page/");
+        assert_eq!(
+            validate_tray_route("/works/search").unwrap(),
+            "https://touched.page/works/search"
+        );
+        assert_eq!(
+            validate_tray_route("/write").unwrap(),
+            "https://touched.page/write"
+        );
+        assert_eq!(
+            validate_tray_route("/notifications").unwrap(),
+            "https://touched.page/notifications"
+        );
+        assert_eq!(
+            validate_tray_route("/settings").unwrap(),
+            "https://touched.page/settings"
+        );
+
+        assert_eq!(resolve_tray_action_url("open").unwrap(), None);
+        assert_eq!(
+            resolve_tray_action_url("discover").unwrap().as_deref(),
+            Some("https://touched.page/")
+        );
+        assert_eq!(
+            resolve_tray_action_url("search").unwrap().as_deref(),
+            Some("https://touched.page/works/search")
+        );
+        assert_eq!(
+            resolve_tray_action_url("write").unwrap().as_deref(),
+            Some("https://touched.page/write")
+        );
+        assert!(resolve_tray_action_url("quit").is_err());
+        assert!(resolve_tray_action_url("evil").is_err());
+
+        for bad in [
+            "",
+            "//evil.example/",
+            "https://evil.example/",
+            "https://touched.page/",
+            "/works/search?q=1",
+            "/write#top",
+            "/../etc/passwd",
+            "/\\evil.example",
+            "/admin",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                matches!(
+                    validate_tray_route(bad),
+                    Err(BridgeError::InvalidNavigation(_))
+                ),
+                "expected tray route {bad} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_native_theme_and_persists_desktop_prefs() {
+        use crate::navigation::{
+            parse_desktop_prefs_json, parse_native_theme, read_desktop_prefs,
+            serialize_desktop_prefs_json, write_desktop_prefs, DesktopPrefs, NativeTheme,
+            DARK_WINDOW_BG_RGBA, LIGHT_WINDOW_BG_RGBA,
+        };
+
+        assert_eq!(parse_native_theme("dark").unwrap(), NativeTheme::Dark);
+        assert_eq!(parse_native_theme("light").unwrap(), NativeTheme::Light);
+        assert_eq!(NativeTheme::Dark.background_rgba(), DARK_WINDOW_BG_RGBA);
+        assert_eq!(NativeTheme::Light.background_rgba(), LIGHT_WINDOW_BG_RGBA);
+        assert_eq!(DARK_WINDOW_BG_RGBA, [11, 15, 23, 255]);
+        assert_eq!(LIGHT_WINDOW_BG_RGBA, [248, 250, 252, 255]);
+
+        for invalid in ["", "system", "DARK", "Light", "blue", "dark\n", " dark "] {
+            assert!(
+                matches!(parse_native_theme(invalid), Err(BridgeError::InvalidTheme(_))),
+                "expected theme {invalid:?} to be rejected"
+            );
+        }
+
+        // Default minimize_to_tray is true when file is missing or corrupt
+        assert_eq!(DesktopPrefs::default().minimize_to_tray, true);
+        assert_eq!(parse_desktop_prefs_json("not json").minimize_to_tray, true);
+        assert_eq!(parse_desktop_prefs_json("{}").minimize_to_tray, true);
+
+        let prefs_false = DesktopPrefs {
+            minimize_to_tray: false,
+            theme: Some(NativeTheme::Light),
+        };
+        let serialized = serialize_desktop_prefs_json(&prefs_false);
+        assert_eq!(parse_desktop_prefs_json(&serialized), prefs_false);
+
+        let prefs_path = std::env::temp_dir()
+            .join(format!("touched_desktop_prefs_test_{}", std::process::id()))
+            .join("desktop-prefs.json");
+        assert_eq!(read_desktop_prefs(&prefs_path), DesktopPrefs::default());
+
+        write_desktop_prefs(&prefs_path, &prefs_false).unwrap();
+        assert_eq!(read_desktop_prefs(&prefs_path), prefs_false);
+
+        let prefs_true_dark = DesktopPrefs {
+            minimize_to_tray: true,
+            theme: Some(NativeTheme::Dark),
+        };
+        write_desktop_prefs(&prefs_path, &prefs_true_dark).unwrap();
+        assert_eq!(read_desktop_prefs(&prefs_path), prefs_true_dark);
+
+        let _ = std::fs::remove_dir_all(prefs_path.parent().unwrap());
     }
 }

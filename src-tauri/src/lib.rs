@@ -1,3 +1,6 @@
+#[cfg(desktop)]
+mod tray;
+
 #[cfg(not(target_os = "ios"))]
 use std::io::Write;
 use tauri::Manager;
@@ -5,6 +8,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 #[cfg(not(target_os = "ios"))]
 use tauri_plugin_fs::{FsExt, OpenOptions};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tauri_plugin_opener::OpenerExt;
 #[cfg(target_os = "ios")]
 use touched_app_bridge::poster_save::create_unique_scratch_poster_file;
 #[cfg(not(target_os = "ios"))]
@@ -12,9 +16,10 @@ use touched_app_bridge::poster_save::write_poster_png_to_path;
 use touched_app_bridge::{
     generate_bridge_nonce,
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
+    navigation::{classify_webview_navigation, parse_native_theme, NavigationDecision},
     notification::{validate_notification_payload, validate_notification_url},
     poster_save::{decode_and_validate_poster_png, sanitize_poster_filename},
-    ssrf::{is_allowed_webview_navigation, is_trusted_touched_origin},
+    ssrf::is_trusted_touched_origin,
     text_bridge::{fetch_public_text as fetch_public_text_core, PublicTextOptions},
     verify_bridge_nonce,
 };
@@ -55,6 +60,54 @@ fn permission_state_label(state: PermissionState) -> &'static str {
 
 fn build_bridge_init_script(nonce: &str) -> String {
     let nonce_json = serde_json::to_string(nonce).expect("valid nonce string");
+    let is_desktop_js = if cfg!(desktop) { "true" } else { "false" };
+    let desktop_allowed_cmds = if cfg!(desktop) {
+        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n"
+    } else {
+        ""
+    };
+    let desktop_bridge_methods = if cfg!(desktop) {
+        r#"      getMinimizeToTray: function () {
+        return bridgeInvoke('get_minimize_to_tray', {});
+      },
+      setMinimizeToTray: function (enabled) {
+        return bridgeInvoke('set_minimize_to_tray', { enabled: Boolean(enabled) });
+      },
+"#
+    } else {
+        ""
+    };
+    let mobile_blank_link_hook = if cfg!(desktop) {
+        ""
+    } else {
+        r#"
+  window.addEventListener('click', function (ev) {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    var path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+    var link = null;
+    for (var i = 0; i < path.length; i++) {
+      var node = path[i];
+      if (node && node.nodeType === 1 && String(node.nodeName || '').toUpperCase() === 'A') {
+        link = node;
+        break;
+      }
+    }
+    if (!link && ev.target && typeof ev.target.closest === 'function') {
+      link = ev.target.closest('a[href]');
+    }
+    if (!link || !link.href || link.target !== '_blank') return;
+    try {
+      var parsed = new URL(link.href, window.location.href);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+      ev.preventDefault();
+      window.location.assign(parsed.href);
+    } catch (err) {
+      console.warn('[touched] External link route skipped:', err);
+    }
+  });
+"#
+    };
+
     format!(
         r#"
 (function () {{
@@ -72,7 +125,8 @@ fn build_bridge_init_script(nonce: &str) -> String {
     get_notification_permission: true,
     request_notification_permission: true,
     send_native_notification: true,
-  }});
+    set_native_theme: true,
+{desktop_allowed_cmds}  }});
 
   function bridgeInvoke(cmd, payload) {{
     if (window.top !== window.self || window.parent !== window.self) {{
@@ -110,6 +164,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
   Object.defineProperty(window, '__TOUCHED_TAURI_BRIDGE__', {{
     value: Object.freeze({{
       platform: 'tauri',
+      isDesktop: {is_desktop_js},
       fetchImageDataUrl: function (url) {{
         return bridgeInvoke('fetch_image_data_url', {{ url: String(url || '') }});
       }},
@@ -147,12 +202,15 @@ fn build_bridge_init_script(nonce: &str) -> String {
           id: opts.id == null ? null : String(opts.id),
         }});
       }},
-    }}),
+      setNativeTheme: function (theme) {{
+        return bridgeInvoke('set_native_theme', {{ theme: String(theme || '') }});
+      }},
+{desktop_bridge_methods}    }}),
     enumerable: false,
     configurable: false,
     writable: false,
   }});
-}})();
+{mobile_blank_link_hook}}})();
 "#
     )
 }
@@ -216,9 +274,6 @@ async fn save_poster_png<R: tauri::Runtime>(
     let png_bytes = decode_and_validate_poster_png(&data_base64).map_err(|err| err.to_string())?;
     let safe_name = sanitize_poster_filename(&filename);
 
-    // tauri-plugin-dialog on iOS exports `documentDirectory/<fileName>` via UIDocumentPickerViewController
-    // in `.exportToService` mode. Allocate a unique collision-free scratch file via `create_new(true)`
-    // so concurrent saves never race and pre-existing user files are never overwritten or deleted.
     #[cfg(target_os = "ios")]
     let _ios_scratch = {
         let doc_dir = app
@@ -363,17 +418,89 @@ async fn send_native_notification<R: tauri::Runtime>(
         .map_err(|err| format!("notification_show_failed: {err}"))
 }
 
+#[tauri::command]
+fn set_native_theme<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    theme: String,
+) -> Result<(), String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    let parsed = parse_native_theme(&theme).map_err(|err| err.to_string())?;
+    #[cfg(desktop)]
+    {
+        let window = webview.window();
+        tray::apply_window_theme(&window, &webview, parsed);
+        app.state::<tray::DesktopTrayState>().set_theme(parsed);
+    }
+    #[cfg(not(desktop))]
+    let _ = (&app, parsed);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_minimize_to_tray<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<bool, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        Ok(app.state::<tray::DesktopTrayState>().minimize_to_tray())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+fn set_minimize_to_tray<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        app.state::<tray::DesktopTrayState>()
+            .set_minimize_to_tray(enabled)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (&app, enabled);
+        Err("desktop_only".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let bridge_nonce = generate_bridge_nonce().expect("failed to generate bridge nonce");
     let init_script = build_bridge_init_script(&bridge_nonce);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(BridgeNonceState(bridge_nonce))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .setup(move |app| {
+            #[cfg(desktop)]
+            {
+                let tray_state = tray::DesktopTrayState::load(app.handle());
+                app.manage(tray_state);
+            }
+
             let window_config = app
                 .config()
                 .app
@@ -381,10 +508,76 @@ pub fn run() {
                 .first()
                 .cloned()
                 .ok_or("missing main window config")?;
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
-                .on_navigation(|url| is_allowed_webview_navigation(url))
-                .initialization_script(init_script)
-                .build()?;
+
+            let nav_handle = app.handle().clone();
+            let mut window_builder =
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                    .on_navigation(move |url| match classify_webview_navigation(url) {
+                        NavigationDecision::InApp => true,
+                        NavigationDecision::ExternalBrowser => {
+                            if let Err(err) =
+                                nav_handle.opener().open_url(url.as_str(), None::<&str>)
+                            {
+                                eprintln!(
+                                    "[touched] Failed to open external URL in system browser: {err}"
+                                );
+                            }
+                            false
+                        }
+                        NavigationDecision::Block => false,
+                    })
+                    .initialization_script(init_script);
+
+            #[cfg(desktop)]
+            {
+                let new_win_handle = app.handle().clone();
+                window_builder = window_builder.on_new_window(move |url, _features| {
+                    match classify_webview_navigation(&url) {
+                        NavigationDecision::InApp => {
+                            if let Some(main_window) = new_win_handle.get_webview_window("main") {
+                                let _ = main_window.navigate(url);
+                            }
+                        }
+                        NavigationDecision::ExternalBrowser => {
+                            if let Err(err) =
+                                new_win_handle.opener().open_url(url.as_str(), None::<&str>)
+                            {
+                                eprintln!(
+                                    "[touched] Failed to open external popup URL in system browser: {err}"
+                                );
+                            }
+                        }
+                        NavigationDecision::Block => {}
+                    }
+                    tauri::webview::NewWindowResponse::Deny
+                });
+
+                let initial_theme = app.state::<tray::DesktopTrayState>().current_theme();
+                let initial_bg = initial_theme
+                    .map(|t| t.background_rgba())
+                    .unwrap_or(touched_app_bridge::navigation::DARK_WINDOW_BG_RGBA);
+                window_builder = window_builder.background_color(tauri::window::Color(
+                    initial_bg[0],
+                    initial_bg[1],
+                    initial_bg[2],
+                    initial_bg[3],
+                ));
+                if let Some(theme) = initial_theme {
+                    window_builder = window_builder.theme(Some(tray::to_tauri_theme(theme)));
+                }
+            }
+
+            let main_window = window_builder.build()?;
+
+            #[cfg(desktop)]
+            {
+                if let Err(err) = tray::setup_desktop_tray(app) {
+                    eprintln!("[touched] System tray initialization skipped: {err}");
+                }
+                tray::attach_close_to_tray_handler(app.handle(), &main_window);
+            }
+            #[cfg(not(desktop))]
+            let _ = main_window;
 
             let handle = app.handle().clone();
             if let Err(err) = app.notification().on_action(move |performed| {
@@ -404,13 +597,13 @@ pub fn run() {
                 let Ok(parsed) = tauri::Url::parse(&safe_url) else {
                     return;
                 };
-                if let Some(main_window) = handle.get_webview_window("main") {
-                    #[cfg(desktop)]
-                    {
-                        let _ = main_window.unminimize();
-                        let _ = main_window.set_focus();
-                    }
-                    let _ = main_window.navigate(parsed);
+                #[cfg(desktop)]
+                let target_window = tray::restore_main_window(&handle);
+                #[cfg(not(desktop))]
+                let target_window = handle.get_webview_window("main");
+
+                if let Some(win) = target_window {
+                    let _ = win.navigate(parsed);
                 }
             }) {
                 eprintln!("[touched] Notification action listener registration skipped: {err}");
@@ -424,8 +617,22 @@ pub fn run() {
             save_poster_png,
             get_notification_permission,
             request_notification_permission,
-            send_native_notification
+            send_native_notification,
+            set_native_theme,
+            get_minimize_to_tray,
+            set_minimize_to_tray
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running touched application");
+        .build(tauri::generate_context!())
+        .expect("error while building touched application");
+
+    app.run(|_app_handle, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = _event
+        {
+            let _ = tray::restore_main_window(_app_handle);
+        }
+    });
 }

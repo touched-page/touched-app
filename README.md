@@ -14,7 +14,9 @@ English | [简体中文](./README.zh-CN.md) | [Main Site](https://touched.page) 
 
 ## Highlights
 
-- **All 5 platforms**: Use `touched.page` in a dedicated app on Windows, macOS, Linux, Android, and iOS, with a clean offline retry screen when disconnected.
+- **All 5 platforms**: Use `touched.page` in a dedicated app on Windows, macOS, Linux, Android, and iOS, with native window theme sync, external links opening in your default browser, and a clean offline retry screen when disconnected.
+- **Desktop system tray & shortcuts**: Keep `touched` running in the system tray on close (toggle anytime in Settings) with quick shortcuts to Discover, Search & Add, and Write Post.
+- **Android system share target**: Share any work link from other Android apps directly to `touched` to prefill and save it to your library.
 - **Complete local Poster PNG export**: Fetch cover images directly on your device and save full PNG posters through the system file picker—no server image proxy needed.
 - **Native OS notifications**: Get system notifications for new comments, replies, and followers while the app is open or running in the background. Toggle anytime in Settings.
 

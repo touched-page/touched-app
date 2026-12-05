@@ -171,13 +171,10 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
 }
 
 pub fn is_allowed_webview_navigation(url: &Url) -> bool {
-    match url.scheme() {
-        "https" => true,
-        "tauri" => matches!(url.host_str(), Some("localhost")),
-        "http" => matches!(url.host_str(), Some("tauri.localhost")),
-        "about" => url.as_str() == "about:blank",
-        _ => false,
-    }
+    matches!(
+        crate::navigation::classify_webview_navigation(url),
+        crate::navigation::NavigationDecision::InApp
+    )
 }
 
 pub fn is_trusted_touched_origin(raw_url: &str) -> bool {

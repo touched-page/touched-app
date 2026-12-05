@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Locked remote-only capability allowing only https://touched.page to invoke nonce-gated image, public text, poster save, and native notification commands",
+  "description": "Locked remote-only capability allowing only https://touched.page to invoke nonce-gated image, public text, poster save, native notification, theme sync, and desktop tray commands",
   "windows": ["main"],
   "local": false,
   "remote": {
@@ -13,6 +13,9 @@
     "allow-save-poster-png",
     "allow-get-notification-permission",
     "allow-request-notification-permission",
-    "allow-send-native-notification"
+    "allow-send-native-notification",
+    "allow-set-native-theme",
+    "allow-get-minimize-to-tray",
+    "allow-set-minimize-to-tray"
   ]
 }

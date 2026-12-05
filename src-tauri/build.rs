@@ -8,6 +8,9 @@ fn main() {
                 "get_notification_permission",
                 "request_notification_permission",
                 "send_native_notification",
+                "set_native_theme",
+                "get_minimize_to_tray",
+                "set_minimize_to_tray",
             ]),
         ),
     )

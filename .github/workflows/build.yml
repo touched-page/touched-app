@@ -24,6 +24,9 @@ jobs:
       - name: Run bridge-core unit tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p touched-app-bridge
 
+      - name: Run Android share script unit tests
+        run: node --test scripts/configure-android-share.test.mjs
+
   linux:
     needs: rust-tests
     runs-on: ubuntu-latest
@@ -197,6 +200,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo tauri android init --ci
+          node scripts/configure-android-share.mjs
 
           LAUNCHER_ICON="src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
           if [ ! -f "$LAUNCHER_ICON" ]; then
