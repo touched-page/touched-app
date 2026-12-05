@@ -62,6 +62,9 @@ jobs:
         with:
           tool: tauri-cli@2
 
+      - name: Generate app icons
+        run: cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
+
       - name: Build Linux bundles (.deb and .AppImage)
         run: cargo tauri build --bundles deb,appimage
 
@@ -93,6 +96,9 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2
+
+      - name: Generate app icons
+        run: cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
 
       - name: Build Windows installers (.msi and .exe)
         run: cargo tauri build
@@ -127,6 +133,9 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2
+
+      - name: Generate app icons
+        run: cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
 
       - name: Build macOS universal bundle (.dmg and .app)
         run: cargo tauri build --target universal-apple-darwin
@@ -168,10 +177,10 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=${SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - name: Setup Rust with Android targets
+      - name: Setup Rust with Android arm64 target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -183,16 +192,140 @@ jobs:
         with:
           tool: tauri-cli@2
 
-      - name: Initialize and build Android APK
+      - name: Initialize Android project and generate app icons
+        shell: bash
         run: |
+          set -euo pipefail
           cargo tauri android init --ci
-          cargo tauri android build --apk
 
-      - name: Upload Android APK artifacts
+          LAUNCHER_ICON="src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+          if [ ! -f "$LAUNCHER_ICON" ]; then
+            echo "Missing expected launcher icon at $LAUNCHER_ICON" >&2
+            find src-tauri/gen/android/app/src/main/res -maxdepth 3 >&2 || true
+            exit 1
+          fi
+          BEFORE_SHA="$(sha256sum "$LAUNCHER_ICON" | awk '{print $1}')"
+          echo "Pre-icon sha256: ${BEFORE_SHA}"
+
+          cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
+
+          file "$LAUNCHER_ICON"
+          AFTER_SHA="$(sha256sum "$LAUNCHER_ICON" | awk '{print $1}')"
+          echo "Post-icon sha256: ${AFTER_SHA}"
+          if [ "$BEFORE_SHA" = "$AFTER_SHA" ]; then
+            echo "Error: Android launcher icon sha256 did not change after cargo tauri icon" >&2
+            exit 1
+          fi
+
+          while IFS= read -r -d '' bg_xml; do
+            echo "Updating adaptive icon background in $bg_xml"
+            sed -i 's/#FFFFFF/#F4E7D3/Ig' "$bg_xml"
+            cat "$bg_xml"
+          done < <(find src-tauri/gen/android/app/src/main/res -name 'ic_launcher_background.xml' -type f -print0)
+
+      - name: Build slim arm64-v8a Android APK
+        run: cargo tauri android build --apk --target aarch64
+
+      - name: Sign and verify Android arm64-v8a APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set +x
+          set -euo pipefail
+
+          KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+          ALIGNED_APK="${RUNNER_TEMP}/aligned.apk"
+          SIGNED_APK="${GITHUB_WORKSPACE}/touched-android-arm64.apk"
+
+          cleanup() {
+            rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+          }
+          trap cleanup EXIT
+
+          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*-unsigned.apk' | sort | head -n 1 || true)"
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1 || true)"
+          fi
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "Missing built APK under src-tauri/gen/android/app/build/outputs/apk/" >&2
+            find src-tauri/gen/android/app/build/outputs/apk -maxdepth 4 2>/dev/null || true
+            exit 1
+          fi
+          echo "Found unsigned APK: ${UNSIGNED_APK}"
+
+          BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/35.0.0"
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          if [ ! -x "$ZIPALIGN" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "Missing zipalign or apksigner under ${BUILD_TOOLS_DIR}" >&2
+            exit 1
+          fi
+
+          MISSING_SECRETS=0
+          if [ -z "${ANDROID_KEYSTORE_B64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ] || [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then
+            MISSING_SECRETS=1
+          fi
+
+          USING_EPHEMERAL_PR_KEY=0
+          if [ "$MISSING_SECRETS" -eq 1 ]; then
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              echo "::notice::Pull request build without Android signing secrets — signing with an ephemeral debug keystore (release SHA-1 pin skipped)."
+              USING_EPHEMERAL_PR_KEY=1
+              export ANDROID_KEY_ALIAS="touched-pr-debug"
+              export ANDROID_KEYSTORE_PASSWORD="touched-pr-ephemeral-pass"
+              export ANDROID_KEY_PASSWORD="touched-pr-ephemeral-pass"
+              keytool -genkeypair \
+                -keystore "$KEYSTORE_PATH" \
+                -storetype PKCS12 \
+                -alias "$ANDROID_KEY_ALIAS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 1 \
+                -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+                -keypass "$ANDROID_KEY_PASSWORD" \
+                -dname "CN=touched PR Debug,O=touched.page" >/dev/null 2>&1
+              chmod 600 "$KEYSTORE_PATH"
+            else
+              echo "Error: Missing Android signing secret(s) on non-PR build (ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)." >&2
+              exit 1
+            fi
+          else
+            printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+          fi
+
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+
+          VERIFY_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK")"
+          echo "$VERIFY_OUTPUT"
+          if [ "$EVENT_NAME" != "pull_request" ] && [ "$USING_EPHEMERAL_PR_KEY" -eq 0 ]; then
+            if ! printf '%s\n' "$VERIFY_OUTPUT" | tr -d ':' | grep -iq "c1db6c0e57e1eeefcb31f430f91b567f63387ce8"; then
+              echo "Error: Signed APK certificate SHA-1 does not match production pin!" >&2
+              exit 1
+            fi
+          fi
+
+          ls -lh "$SIGNED_APK"
+
+      - name: Upload signed Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: touched-android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: touched-android-arm64.apk
           if-no-files-found: error
 
   ios:
@@ -231,11 +364,35 @@ jobs:
           file "${HOME}/.cargo/bin/cargo-tauri"
           cargo tauri --version
 
-      - name: Initialize and build unsigned iOS IPA
+      - name: Initialize iOS project, generate icons, and build unsigned iOS IPA
         shell: bash
         run: |
           set -euo pipefail
           cargo tauri ios init --ci
+
+          BEFORE_IOS_FILES="$(find src-tauri/gen/apple -path '*AppIcon.appiconset/*.png' -type f | sort || true)"
+          BEFORE_IOS_HASH=""
+          if [ -n "$BEFORE_IOS_FILES" ]; then
+            BEFORE_IOS_HASH="$(printf '%s\n' "$BEFORE_IOS_FILES" | tr '\n' '\0' | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')"
+            echo "Pre-icon iOS AppIcon set sha256: ${BEFORE_IOS_HASH}"
+          fi
+
+          cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
+
+          AFTER_IOS_FILES="$(find src-tauri/gen/apple -path '*AppIcon.appiconset/*.png' -type f | sort || true)"
+          if [ -z "$AFTER_IOS_FILES" ]; then
+            echo "Error: Missing AppIcon.appiconset PNGs after cargo tauri icon" >&2
+            find src-tauri/gen/apple -maxdepth 4 >&2 || true
+            exit 1
+          fi
+          AFTER_IOS_HASH="$(printf '%s\n' "$AFTER_IOS_FILES" | tr '\n' '\0' | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')"
+          echo "Post-icon iOS AppIcon set sha256: ${AFTER_IOS_HASH}"
+          file "$(printf '%s\n' "$AFTER_IOS_FILES" | tail -n 1)"
+          if [ -n "$BEFORE_IOS_HASH" ] && [ "$BEFORE_IOS_HASH" = "$AFTER_IOS_HASH" ]; then
+            echo "Error: iOS AppIcon.appiconset PNGs did not change after cargo tauri icon" >&2
+            exit 1
+          fi
+
           cargo tauri ios build --ci --no-sign
           BUILT_IPA="$(find src-tauri/gen/apple/build -name '*.ipa' | head -n 1 || true)"
           if [ -z "$BUILT_IPA" ]; then
@@ -252,3 +409,81 @@ jobs:
           name: touched-ios-unsigned-ipa
           path: touched-ios-unsigned.ipa
           if-no-files-found: error
+
+  release:
+    needs: [linux, windows, macos, android, ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: touched-linux
+          path: release-artifacts/touched-linux
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: touched-windows
+          path: release-artifacts/touched-windows
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: touched-macos
+          path: release-artifacts/touched-macos
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: touched-android-apk
+          path: release-artifacts/touched-android-apk
+
+      - name: Download iOS unsigned IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: touched-ios-unsigned-ipa
+          path: release-artifacts/touched-ios-unsigned-ipa
+
+      - name: Archive bundles and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STAGING_DIR="${RUNNER_TEMP}/release-assets"
+          rm -rf "$STAGING_DIR"
+          mkdir -p "$STAGING_DIR"
+
+          find release-artifacts -type f \( \
+            -name '*.deb' -o \
+            -name '*.AppImage' -o \
+            -name '*.msi' -o \
+            -name '*.exe' -o \
+            -name '*.dmg' -o \
+            -name '*.apk' -o \
+            -name '*.ipa' \
+          \) -exec cp -f {} "$STAGING_DIR/" \;
+
+          while IFS= read -r -d '' app_dir; do
+            app_base="$(basename "$app_dir")"
+            tar -czf "${STAGING_DIR}/${app_base}.tar.gz" -C "$(dirname "$app_dir")" "$app_base"
+          done < <(find release-artifacts -type d -name '*.app' -print0)
+
+          ls -lh "$STAGING_DIR"
+          shopt -s nullglob
+          ASSETS=("$STAGING_DIR"/*)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "Error: No release assets collected" >&2
+            exit 1
+          fi
+
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "${ASSETS[@]}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

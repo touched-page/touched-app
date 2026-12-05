@@ -4,6 +4,7 @@ pub mod image_bridge;
 pub mod notification;
 pub mod poster_save;
 pub mod ssrf;
+pub mod text_bridge;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeError {

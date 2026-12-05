@@ -15,10 +15,20 @@ use touched_app_bridge::{
     notification::{validate_notification_payload, validate_notification_url},
     poster_save::{decode_and_validate_poster_png, sanitize_poster_filename},
     ssrf::{is_allowed_webview_navigation, is_trusted_touched_origin},
+    text_bridge::{fetch_public_text as fetch_public_text_core, PublicTextOptions},
     verify_bridge_nonce,
 };
 
 struct BridgeNonceState(String);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicTextPayload {
+    status: u16,
+    final_url: String,
+    content_type: String,
+    body: String,
+}
 
 fn verify_trusted_bridge_call<R: tauri::Runtime>(
     webview: &tauri::Webview<R>,
@@ -57,6 +67,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
   var bridgeNonce = {nonce_json};
   var allowedCommands = Object.freeze({{
     fetch_image_data_url: true,
+    fetch_public_text: true,
     save_poster_png: true,
     get_notification_permission: true,
     request_notification_permission: true,
@@ -102,6 +113,19 @@ fn build_bridge_init_script(nonce: &str) -> String {
       fetchImageDataUrl: function (url) {{
         return bridgeInvoke('fetch_image_data_url', {{ url: String(url || '') }});
       }},
+      fetchPublicText: function (url, options) {{
+        var opts = options && typeof options === 'object' ? options : {{}};
+        var timeoutMs =
+          typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 0
+            ? Math.min(Math.trunc(opts.timeoutMs), 600000)
+            : null;
+        return bridgeInvoke('fetch_public_text', {{
+          url: String(url || ''),
+          accept: opts.accept == null ? null : String(opts.accept),
+          timeoutMs: timeoutMs,
+          userAgentProfile: opts.userAgentProfile == null ? null : String(opts.userAgentProfile),
+        }});
+      }},
       savePosterPng: function (dataBase64, filename) {{
         return bridgeInvoke('save_poster_png', {{
           dataBase64: String(dataBase64 || ''),
@@ -145,6 +169,37 @@ async fn fetch_image_data_url<R: tauri::Runtime>(
     fetch_image_data_url_core(&url)
         .await
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+async fn fetch_public_text<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    url: String,
+    accept: Option<String>,
+    timeout_ms: Option<u64>,
+    user_agent_profile: Option<String>,
+) -> Result<PublicTextPayload, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+
+    let res = fetch_public_text_core(
+        &url,
+        PublicTextOptions {
+            accept,
+            timeout_ms,
+            user_agent_profile,
+        },
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    Ok(PublicTextPayload {
+        status: res.status,
+        final_url: res.final_url,
+        content_type: res.content_type,
+        body: res.body,
+    })
 }
 
 #[tauri::command]
@@ -365,6 +420,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             fetch_image_data_url,
+            fetch_public_text,
             save_poster_png,
             get_notification_permission,
             request_notification_permission,

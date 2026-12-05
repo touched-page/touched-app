@@ -282,6 +282,10 @@ pub fn validate_bridge_image_url(raw: &str) -> Result<Url, BridgeError> {
     Ok(url)
 }
 
+pub fn validate_bridge_text_url(raw: &str) -> Result<Url, BridgeError> {
+    validate_bridge_image_url(raw)
+}
+
 pub fn resolve_redirect_target(base: &Url, location: &str) -> Result<Url, BridgeError> {
     let trimmed = location.trim();
     if trimmed.is_empty() {
