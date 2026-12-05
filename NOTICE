@@ -1,0 +1,30 @@
+touched-page/touched-app
+Copyright (c) 2026 touched.page
+
+Upstream source repository: https://github.com/touched-page/touched-app
+Official website: https://touched.page
+
+License
+-------
+This software is licensed under the GNU Affero General Public License,
+Version 3 (AGPL-3.0-only). See the LICENSE file in this repository for
+the full license text.
+
+Additional Terms under GNU AGPL v3.0 Section 7(b) — Attribution Preservation
+----------------------------------------------------------------------------
+Pursuant to Section 7(b) of the GNU Affero General Public License v3.0,
+if you convey, distribute, or operate a modified or unmodified version of
+this software (including over a network), you must preserve reasonable
+legal notices and author attributions in the user interface and/or
+documentation — specifically retaining attribution to "touched.page" and
+a visible reference to the upstream source repository (https://github.com/touched-page/touched-app),
+for example in an About page, credits section, or an understated footer.
+This notice does not require advertisements, prominent banners, or any
+restriction on your visual styling or custom branding.
+
+Trademarks (GNU AGPL v3.0 Section 7(e))
+---------------------------------------
+This license does not grant permission to use the trade names, trademarks,
+service marks, or logos of touched.page (including the "touched.page" name
+and the "t." mark), except as required for reasonable and customary
+attribution in describing the origin of the software.

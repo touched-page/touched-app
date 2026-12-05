@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Locked remote-only capability allowing only https://touched.page to invoke nonce-gated image, poster save, and native notification commands",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["https://touched.page/*"]
+  },
+  "permissions": [
+    "allow-fetch-image-data-url",
+    "allow-save-poster-png",
+    "allow-get-notification-permission",
+    "allow-request-notification-permission",
+    "allow-send-native-notification"
+  ]
+}

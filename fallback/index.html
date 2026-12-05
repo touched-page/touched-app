@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>touched.page</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F4F5F8;
+      --fg: #18181B;
+      --muted: #64748B;
+      --surface: #FFFFFF;
+      --border: rgba(24, 24, 27, 0.1);
+      --accent: #18181B;
+      --accent-fg: #FAFAFA;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #09090B;
+        --fg: #F4F4F5;
+        --muted: #A1A1AA;
+        --surface: #121215;
+        --border: rgba(255, 255, 255, 0.1);
+        --accent: #F4F4F5;
+        --accent-fg: #09090B;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "PingFang TC", "Hiragino Sans", "Pretendard", "Noto Sans SC", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    main {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 360px;
+      text-align: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px 24px;
+    }
+
+    .card[data-state="checking"] {
+      background: transparent;
+      border-color: transparent;
+    }
+
+    .mark {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 18px;
+      display: block;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.125rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    p {
+      margin: 0 0 22px;
+      font-size: 0.9375rem;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 36px;
+      padding: 0 18px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    button[hidden] {
+      display: none;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--fg);
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="card" id="status-card" data-state="checking" aria-live="polite">
+      <svg class="mark" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <clipPath id="tpClip">
+            <circle cx="256" cy="256" r="256" />
+          </clipPath>
+          <linearGradient id="tpPaper" x1="10%" y1="6%" x2="90%" y2="94%">
+            <stop offset="0%" stop-color="#FBF3E6" />
+            <stop offset="52%" stop-color="#F4E7D3" />
+            <stop offset="100%" stop-color="#E9D7BC" />
+          </linearGradient>
+          <linearGradient id="tpInk" x1="18%" y1="8%" x2="82%" y2="94%">
+            <stop offset="0%" stop-color="#2F3F60" />
+            <stop offset="52%" stop-color="#24314C" />
+            <stop offset="100%" stop-color="#1B253B" />
+          </linearGradient>
+          <linearGradient id="tpDot" x1="18%" y1="12%" x2="84%" y2="88%">
+            <stop offset="0%" stop-color="#FF7863" />
+            <stop offset="54%" stop-color="#F75B47" />
+            <stop offset="100%" stop-color="#E04332" />
+          </linearGradient>
+        </defs>
+        <g clip-path="url(#tpClip)">
+          <circle cx="256" cy="256" r="256" fill="url(#tpPaper)" />
+          <g transform="translate(256, 256) scale(1.06) translate(-244, -257)">
+            <g transform="translate(-26, 4) rotate(-3.5 222 256)">
+              <path d="M 178 128 C 179 107 194 94 212 95 C 230 96 242 110 241 130 C 239 154 238 166 238 176 C 238 180 241 182 246 181 C 261 178 275 175 288 172 C 305 168 318 179 320 194 C 322 210 311 222 295 225 C 279 228 262 231 245 233 C 239 234 237 237 237 243 C 237 268 239 290 243 306 C 248 327 258 338 273 337 C 280 336 286 333 291 329 C 301 320 316 323 322 335 C 328 346 325 361 313 370 C 297 383 279 390 257 390 C 211 390 183 359 178 307 C 176 287 175 264 175 244 C 175 239 172 236 166 237 C 153 238 141 239 130 240 C 113 241 101 230 101 214 C 101 198 112 187 129 186 C 142 185 155 184 168 183 C 174 182 176 180 176 174 C 176 160 177 144 178 128 Z" fill="url(#tpInk)" />
+            </g>
+            <g transform="translate(370, 348)">
+              <path d="M 1 -35.5 C 21.5 -36 36.5 -20 36 1 C 35.5 21.5 20 36.5 -1 36 C -21.5 35.5 -36.5 20 -36 -1 C -35.5 -21.5 -19.5 -35 1 -35.5 Z" fill="url(#tpDot)" />
+            </g>
+          </g>
+          <circle cx="256" cy="256" r="255" fill="none" stroke="#26324D" stroke-opacity="0.1" stroke-width="3" />
+        </g>
+      </svg>
+      <h1>touched.page</h1>
+      <p id="status-copy">Connecting to touched.page...</p>
+      <button type="button" id="retry-btn" hidden>Retry</button>
+    </section>
+  </main>
+  <script>
+    (function () {
+      var TARGET_ORIGIN = 'https://touched.page';
+      var PROBE_TIMEOUT_MS = 5000;
+      var copyByLang = {
+        'zh-tw': {
+          checking: '正在連線到 touched.page...',
+          offline: '無法連線到 touched.page，請檢查網路後重試。',
+          retry: '重試'
+        },
+        'zh-hk': {
+          checking: '正在連線到 touched.page...',
+          offline: '無法連線到 touched.page，請檢查網路後重試。',
+          retry: '重試'
+        },
+        zh: {
+          checking: '正在连接到 touched.page...',
+          offline: '无法连接到 touched.page，请检查网络后重试。',
+          retry: '重试'
+        },
+        ja: {
+          checking: 'touched.page に接続しています...',
+          offline: 'touched.page に接続できませんでした。ネットワークを確認して再試行してください。',
+          retry: '再試行'
+        },
+        ko: {
+          checking: 'touched.page에 연결하는 중...',
+          offline: 'touched.page에 연결할 수 없습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.',
+          retry: '다시 시도'
+        },
+        en: {
+          checking: 'Connecting to touched.page...',
+          offline: 'Unable to reach touched.page. Check your network connection and try again.',
+          retry: 'Retry'
+        }
+      };
+
+      var rawLang = (navigator.language || 'en').toLowerCase();
+      if (copyByLang[rawLang] || copyByLang[rawLang.split('-')[0]]) {
+        document.documentElement.lang = rawLang;
+      }
+      var copy = copyByLang[rawLang] || copyByLang[rawLang.split('-')[0]] || copyByLang.en;
+
+      var card = document.getElementById('status-card');
+      var statusEl = document.getElementById('status-copy');
+      var retryBtn = document.getElementById('retry-btn');
+      retryBtn.textContent = copy.retry;
+
+      var probing = false;
+
+      function setState(state) {
+        card.setAttribute('data-state', state);
+        if (state === 'checking') {
+          statusEl.textContent = copy.checking;
+          retryBtn.hidden = true;
+          retryBtn.disabled = true;
+        } else {
+          statusEl.textContent = copy.offline;
+          retryBtn.hidden = false;
+          retryBtn.disabled = false;
+        }
+      }
+
+      function probeAndEnter() {
+        if (probing) return;
+        probing = true;
+        setState('checking');
+
+        var settled = false;
+        var probeImg = new Image();
+        probeImg.referrerPolicy = 'no-referrer';
+
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          probing = false;
+          probeImg.src = '';
+          setState('offline');
+        }, PROBE_TIMEOUT_MS);
+
+        probeImg.onload = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if ((probeImg.naturalWidth || 0) > 0) {
+            window.location.replace(TARGET_ORIGIN);
+            return;
+          }
+          probing = false;
+          setState('offline');
+        };
+
+        probeImg.onerror = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          probing = false;
+          setState('offline');
+        };
+
+        probeImg.src = TARGET_ORIGIN + '/favicon-32.png?_=' + Date.now();
+      }
+
+      retryBtn.addEventListener('click', probeAndEnter);
+      window.addEventListener('online', function () {
+        if (card.getAttribute('data-state') === 'offline') {
+          probeAndEnter();
+        }
+      });
+
+      probeAndEnter();
+    })();
+  </script>
+</body>
+</html>

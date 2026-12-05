@@ -1,0 +1,58 @@
+<div align="center">
+
+# touched (`touched.page`)
+
+Cross-platform app for [touched.page](https://touched.page) on Windows, macOS, Linux, Android, and iOS.
+
+[![Build](https://github.com/touched-page/touched-app/actions/workflows/build.yml/badge.svg)](https://github.com/touched-page/touched-app/actions/workflows/build.yml) [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-3B82F6)](./LICENSE) [![Main Site](https://img.shields.io/badge/web-touched.page-0F172A)](https://touched.page)
+
+English | [简体中文](./README.zh-CN.md) | [Main Site](https://touched.page) | [Self-Hosting](https://touched-page.github.io/guide/self-hosting)
+
+</div>
+
+---
+
+## Highlights
+
+- **All 5 platforms**: Use `touched.page` in a dedicated app on Windows, macOS, Linux, Android, and iOS, with a clean offline retry screen when disconnected.
+- **Complete local Poster PNG export**: Fetch cover images directly on your device and save full PNG posters through the system file picker—no server image proxy needed.
+- **Native OS notifications**: Get system notifications for new comments, replies, and followers while the app is open or running in the background. Toggle anytime in Settings.
+
+## iOS Sideloading Note
+
+The iOS build is provided as an unsigned `.ipa` package (not distributed via the App Store). You can sideload it onto your own device using:
+
+- [AltStore](https://altstore.io/)
+- [SideStore](https://sidestore.io/)
+- [Sideloadly](https://sideloadly.io/)
+
+## Build from Source
+
+```bash
+# Run unit tests
+cargo test --locked --manifest-path src-tauri/Cargo.toml -p touched-app-bridge
+
+# Build for your current desktop platform
+cargo install tauri-cli --version ^2 --locked
+cargo tauri build
+```
+
+For Android or iOS, initialize the mobile target once with `cargo tauri android init` or `cargo tauri ios init`, then run `cargo tauri android build --apk` or `cargo tauri ios build`.
+
+## Ecosystem
+
+| Repository | License | What it does | Docs |
+| --- | --- | --- | --- |
+| [`touched-page/touched-node`](https://github.com/touched-page/touched-node) | `AGPL-3.0` | Self-hosted personal media library and blog with Docker, RSS, `touched.json`, and built-in MCP | [Self-Hosting](https://touched-page.github.io/guide/self-hosting) |
+| [`touched-page/catalog-edge`](https://github.com/touched-page/catalog-edge) | `AGPL-3.0` | Cloudflare Worker for searching public catalogs and reading work details from pasted links | [1-Click Deploy](https://deploy.workers.cloudflare.com/?url=https://github.com/touched-page/catalog-edge) |
+| [`touched-page/extension`](https://github.com/touched-page/extension) | `AGPL-3.0` | Optional Chrome and Edge extension for one-click saving and rating while browsing | [Extension Guide](https://touched-page.github.io/guide/extension) |
+| [`touched-page/touched-android`](https://github.com/touched-page/touched-android) | `AGPL-3.0` | Lightweight Android app (`touched`) with share-to-save from other apps and node switching | [Android Guide](https://touched-page.github.io/guide/android) · [APK](https://github.com/touched-page/touched-android/releases/download/v0.1.0-preview.1/touched-android-v0.1.0-preview.1.apk) |
+| [`touched-page/touched-frontend`](https://github.com/touched-page/touched-frontend) | `Apache-2.0` | Customizable Vercel personal blog template and embeddable `<touched-work-card>` widget | [Frontend Guide](https://touched-page.github.io/guide/frontend) |
+| [`touched-page/extension-store`](https://github.com/touched-page/extension-store) | `Apache-2.0` | Community directory of plain-JSON site capture rules for the browser extension | [Submit a Rule](https://touched-page.github.io/guide/extension#submit-a-site-rule-pr) |
+| [`touched-page/mcp`](https://github.com/touched-page/mcp) | `Apache-2.0` | Official MCP server connecting your library and taste profile to Claude, Cursor, and OpenCode | [MCP Guide](https://touched-page.github.io/guide/mcp) |
+| [`touched-page/touched-page.github.io`](https://github.com/touched-page/touched-page.github.io) | `Apache-2.0` | Official website, guides, open protocol docs, and browser tools | [Docs](https://touched-page.github.io/) · [Playground](https://touched-page.github.io/guide/protocol#interactive-protocol-playground) |
+| [`touched-page/.github`](https://github.com/touched-page/.github) | `Apache-2.0` | Organization profile and repository directory | [Profile](https://github.com/touched-page) |
+
+## License
+
+Released under [AGPL-3.0-only](./LICENSE) with attribution terms in [NOTICE](./NOTICE). See [CONTRIBUTING.md](./CONTRIBUTING.md) to contribute.

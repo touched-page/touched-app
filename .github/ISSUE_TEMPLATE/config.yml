@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Official Documentation & Browser Tools (EN / ZH)
+    url: https://touched-page.github.io/guide/app
+    about: Setup guides, open protocol playground, and rule validator.
+  - name: touched.page Live Site & Guidelines
+    url: https://touched.page/guidelines
+    about: Community guidelines, privacy policy, and abuse/security contact.
