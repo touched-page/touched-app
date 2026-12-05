@@ -207,10 +207,11 @@ jobs:
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
-      - name: Install native Apple build tools (xcodegen & cocoapods)
+      - name: Install native Apple build tools (xcodegen, libimobiledevice & cocoapods)
         run: |
           set -euo pipefail
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list libimobiledevice >/dev/null 2>&1 || brew install libimobiledevice
           command -v pod >/dev/null 2>&1 || brew install cocoapods
 
       - name: Rust cache
@@ -218,10 +219,14 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install Tauri CLI
-        uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli@2
+      - name: Install native ARM64 Tauri CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-aarch64-apple-darwin.zip" -o "${RUNNER_TEMP}/cargo-tauri.zip"
+          unzip -o "${RUNNER_TEMP}/cargo-tauri.zip" -d "${HOME}/.cargo/bin"
+          chmod +x "${HOME}/.cargo/bin/cargo-tauri"
+          file "${HOME}/.cargo/bin/cargo-tauri"
+          cargo tauri --version
 
       - name: Initialize Xcode project for iOS
         run: cargo tauri ios init --ci
