@@ -222,9 +222,12 @@ jobs:
       - name: Install native ARM64 Tauri CLI
         run: |
           set -euo pipefail
+          mkdir -p "${HOME}/.cargo/bin"
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-aarch64-apple-darwin.zip" -o "${RUNNER_TEMP}/cargo-tauri.zip"
           unzip -o "${RUNNER_TEMP}/cargo-tauri.zip" -d "${HOME}/.cargo/bin"
           chmod +x "${HOME}/.cargo/bin/cargo-tauri"
+          export PATH="${HOME}/.cargo/bin:${PATH}"
           file "${HOME}/.cargo/bin/cargo-tauri"
           cargo tauri --version
 
