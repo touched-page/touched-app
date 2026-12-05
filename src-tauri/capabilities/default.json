@@ -26,6 +26,8 @@
     "allow-probe-node-health",
     "allow-save-offline-snapshot",
     "allow-get-offline-snapshot-meta",
-    "allow-open-offline-reader"
+    "allow-open-offline-reader",
+    "allow-scan-local-steam-library",
+    "allow-pick-steam-library-folder"
   ]
 }

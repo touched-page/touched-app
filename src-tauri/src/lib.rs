@@ -18,6 +18,8 @@ use touched_app_bridge::poster_save::create_unique_scratch_poster_file;
 use touched_app_bridge::poster_save::write_poster_png_to_path;
 #[cfg(desktop)]
 use touched_app_bridge::deep_link::extract_first_deep_link_arg;
+#[cfg(desktop)]
+use touched_app_bridge::steam_scanner::scan_local_steam_library as scan_local_steam_library_core;
 #[cfg(any(desktop, target_os = "ios"))]
 use touched_app_bridge::deep_link::resolve_deep_link_url;
 use touched_app_bridge::{
@@ -34,6 +36,7 @@ use touched_app_bridge::{
     offline_snapshot::{OfflineSnapshotMeta, OfflineSnapshotV1},
     poster_save::{decode_and_validate_poster_png, sanitize_poster_filename},
     ssrf::is_trusted_touched_origin,
+    steam_scanner::SteamScanResult,
     text_bridge::{fetch_public_text as fetch_public_text_core, PublicTextOptions},
     update_check::{check_app_update as check_app_update_core, AppInfo, UpdateCheckResult},
     verify_bridge_nonce,
@@ -110,7 +113,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     let nonce_json = serde_json::to_string(nonce).expect("valid nonce string");
     let is_desktop_js = if cfg!(desktop) { "true" } else { "false" };
     let desktop_allowed_cmds = if cfg!(desktop) {
-        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n"
+        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    pick_steam_library_folder: true,\n"
     } else {
         ""
     };
@@ -126,6 +129,14 @@ fn build_bridge_init_script(nonce: &str) -> String {
       },
       setQuickAddShortcut: function (enabled) {
         return bridgeInvoke('set_quick_add_shortcut', { enabled: Boolean(enabled) });
+      },
+      scanLocalSteamLibrary: function (customDir) {
+        return bridgeInvoke('scan_local_steam_library', {
+          customDir: customDir == null || String(customDir).trim() === '' ? null : String(customDir),
+        });
+      },
+      pickSteamLibraryFolder: function () {
+        return bridgeInvoke('pick_steam_library_folder', {});
       },
 "#
     } else {
@@ -686,6 +697,63 @@ async fn set_quick_add_shortcut<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn scan_local_steam_library<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    custom_dir: Option<String>,
+) -> Result<SteamScanResult, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            scan_local_steam_library_core(custom_dir.as_deref()).map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|_| "steam_scan_task_failed".to_string())?
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = custom_dir;
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+async fn pick_steam_library_folder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<Option<String>, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Select Steam Library Folder")
+            .pick_folder(move |picked| {
+                let _ = tx.send(picked);
+            });
+        let picked = rx.await.map_err(|_| "folder_dialog_failed".to_string())?;
+        match picked {
+            Some(FilePath::Path(path)) => Ok(Some(path.to_string_lossy().into_owned())),
+            Some(FilePath::Url(url)) => url
+                .to_file_path()
+                .map(|p| Some(p.to_string_lossy().into_owned()))
+                .map_err(|_| "invalid_folder_url".to_string()),
+            None => Ok(None),
+        }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
 fn get_app_info<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     nonce_state: tauri::State<'_, BridgeNonceState>,
@@ -1018,6 +1086,8 @@ pub fn run() {
             set_minimize_to_tray,
             get_quick_add_shortcut,
             set_quick_add_shortcut,
+            scan_local_steam_library,
+            pick_steam_library_folder,
             get_app_info,
             check_app_update,
             get_active_node,

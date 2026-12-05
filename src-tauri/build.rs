@@ -24,6 +24,8 @@ fn main() {
                 "get_offline_snapshot",
                 "open_active_node",
                 "get_native_theme",
+                "scan_local_steam_library",
+                "pick_steam_library_folder",
             ]),
         ),
     )

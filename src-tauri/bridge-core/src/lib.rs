@@ -8,6 +8,7 @@ pub mod notification;
 pub mod offline_snapshot;
 pub mod poster_save;
 pub mod ssrf;
+pub mod steam_scanner;
 pub mod text_bridge;
 pub mod update_check;
 
@@ -26,6 +27,7 @@ pub enum BridgeError {
     InvalidNotificationPayload(&'static str),
     InvalidNavigation(&'static str),
     InvalidTheme(&'static str),
+    InvalidSteamPath(&'static str),
     IoFailed(String),
 }
 
@@ -47,6 +49,7 @@ impl fmt::Display for BridgeError {
             }
             Self::InvalidNavigation(msg) => write!(f, "invalid_navigation: {msg}"),
             Self::InvalidTheme(msg) => write!(f, "invalid_theme: {msg}"),
+            Self::InvalidSteamPath(msg) => write!(f, "invalid_steam_path: {msg}"),
             Self::IoFailed(msg) => write!(f, "io_failed: {msg}"),
         }
     }
