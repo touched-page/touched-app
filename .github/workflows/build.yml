@@ -231,57 +231,20 @@ jobs:
           file "${HOME}/.cargo/bin/cargo-tauri"
           cargo tauri --version
 
-      - name: Initialize Xcode project for iOS
-        run: cargo tauri ios init --ci
-
-      - name: Build unsigned iOS IPA
+      - name: Initialize and build unsigned iOS IPA
         shell: bash
         run: |
           set -euo pipefail
-          WORKSPACE="$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcworkspace' | head -n 1 || true)"
-          PROJECT="$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' | head -n 1 || true)"
-          if [ -n "$WORKSPACE" ]; then
-            CONTAINER_FLAG="-workspace"
-            CONTAINER_PATH="$WORKSPACE"
-          elif [ -n "$PROJECT" ]; then
-            CONTAINER_FLAG="-project"
-            CONTAINER_PATH="$PROJECT"
-          else
-            echo "Missing generated Xcode workspace or project under src-tauri/gen/apple" >&2
+          cargo tauri ios init --ci
+          cargo tauri ios build --ci --no-sign
+          BUILT_IPA="$(find src-tauri/gen/apple/build -name '*.ipa' | head -n 1 || true)"
+          if [ -z "$BUILT_IPA" ]; then
+            echo "Missing built unsigned .ipa under src-tauri/gen/apple/build" >&2
+            find src-tauri/gen/apple/build -maxdepth 4 2>/dev/null || true
             exit 1
           fi
-
-          LIST_OUT="$(xcodebuild -list "$CONTAINER_FLAG" "$CONTAINER_PATH")"
-          SCHEME="$(printf '%s\n' "$LIST_OUT" | sed -n '/Schemes:/,$p' | tail -n +2 | sed 's/^[[:space:]]*//' | grep -E '_iOS$' | head -n 1 || true)"
-          if [ -z "$SCHEME" ]; then
-            SCHEME="$(printf '%s\n' "$LIST_OUT" | sed -n '/Schemes:/,$p' | tail -n +2 | sed 's/^[[:space:]]*//' | grep -v '^$' | head -n 1 || true)"
-          fi
-          if [ -z "$SCHEME" ]; then
-            echo "Unable to determine iOS scheme from xcodebuild -list" >&2
-            printf '%s\n' "$LIST_OUT" >&2
-            exit 1
-          fi
-
-          xcodebuild \
-            "$CONTAINER_FLAG" "$CONTAINER_PATH" \
-            -scheme "$SCHEME" \
-            -configuration release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CONFIGURATION_BUILD_DIR="${RUNNER_TEMP}/ios-build" \
-            build
-
-          APP_BUNDLE="$(find "${RUNNER_TEMP}/ios-build" -maxdepth 1 -name '*.app' | head -n 1 || true)"
-          if [ -z "$APP_BUNDLE" ]; then
-            echo "Missing built .app bundle under ${RUNNER_TEMP}/ios-build" >&2
-            exit 1
-          fi
-          mkdir -p "${RUNNER_TEMP}/ipa/Payload"
-          cp -R "$APP_BUNDLE" "${RUNNER_TEMP}/ipa/Payload/"
-          (cd "${RUNNER_TEMP}/ipa" && zip -r "${GITHUB_WORKSPACE}/touched-ios-unsigned.ipa" Payload)
+          cp "$BUILT_IPA" "${GITHUB_WORKSPACE}/touched-ios-unsigned.ipa"
+          ls -lh "${GITHUB_WORKSPACE}/touched-ios-unsigned.ipa"
 
       - name: Upload unsigned iOS IPA artifact
         uses: actions/upload-artifact@v4
