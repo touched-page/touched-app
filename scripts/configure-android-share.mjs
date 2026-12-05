@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v2';
+export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v3';
 
 const SEND_INTENT_FILTER_SNIPPET = [
   '            <intent-filter>',
@@ -12,6 +12,32 @@ const SEND_INTENT_FILTER_SNIPPET = [
   '                <data android:mimeType="text/plain" />',
   '            </intent-filter>',
 ].join('\n');
+
+const DEEP_LINK_INTENT_FILTER_SNIPPET = [
+  '            <intent-filter>',
+  '                <action android:name="android.intent.action.VIEW" />',
+  '                <category android:name="android.intent.category.DEFAULT" />',
+  '                <category android:name="android.intent.category.BROWSABLE" />',
+  '                <data android:scheme="touched" />',
+  '            </intent-filter>',
+].join('\n');
+
+function insertActivityFilter(xml, openTag, snippet) {
+  const startIdx = xml.indexOf(openTag);
+  const closeIdx = xml.indexOf('</activity>', startIdx);
+  if (closeIdx === -1) {
+    throw new Error('Could not locate closing </activity> tag for .MainActivity');
+  }
+  const activityBlock = xml.slice(startIdx, closeIdx);
+  const lastFilterEnd = activityBlock.lastIndexOf('</intent-filter>');
+  const insertAt =
+    lastFilterEnd !== -1
+      ? startIdx + lastFilterEnd + '</intent-filter>'.length
+      : closeIdx;
+  const prefix = lastFilterEnd !== -1 ? '\n' : '';
+  const suffix = lastFilterEnd !== -1 ? '' : '\n        ';
+  return xml.slice(0, insertAt) + `${prefix}${snippet}${suffix}` + xml.slice(insertAt);
+}
 
 export function patchAndroidManifest(xml) {
   if (typeof xml !== 'string' || !xml.trim()) {
@@ -45,25 +71,25 @@ export function patchAndroidManifest(xml) {
       updated.slice(openMatch.index + openTag.length);
   }
 
-  const startIdx = updated.indexOf(patchedOpenTag);
-  const closeIdx = updated.indexOf('</activity>', startIdx);
-  if (closeIdx === -1) {
-    throw new Error('Could not locate closing </activity> tag for .MainActivity');
+  const getActivityBlock = (src) => {
+    const startIdx = src.indexOf(patchedOpenTag);
+    const closeIdx = src.indexOf('</activity>', startIdx);
+    if (closeIdx === -1) {
+      throw new Error('Could not locate closing </activity> tag for .MainActivity');
+    }
+    return src.slice(startIdx, closeIdx);
+  };
+
+  if (!getActivityBlock(updated).includes('android.intent.action.SEND')) {
+    updated = insertActivityFilter(updated, patchedOpenTag, SEND_INTENT_FILTER_SNIPPET);
   }
 
-  const activityBlock = updated.slice(startIdx, closeIdx);
-  if (!activityBlock.includes('android.intent.action.SEND')) {
-    const firstFilterEnd = activityBlock.indexOf('</intent-filter>');
-    const insertAt =
-      firstFilterEnd !== -1
-        ? startIdx + firstFilterEnd + '</intent-filter>'.length
-        : closeIdx;
-    const prefix = firstFilterEnd !== -1 ? '\n' : '';
-    const suffix = firstFilterEnd !== -1 ? '' : '\n        ';
-    updated =
-      updated.slice(0, insertAt) +
-      `${prefix}${SEND_INTENT_FILTER_SNIPPET}${suffix}` +
-      updated.slice(insertAt);
+  const activityAfterSend = getActivityBlock(updated);
+  if (
+    !activityAfterSend.includes('android:scheme="touched"') ||
+    !activityAfterSend.includes('android.intent.action.VIEW')
+  ) {
+    updated = insertActivityFilter(updated, patchedOpenTag, DEEP_LINK_INTENT_FILTER_SNIPPET);
   }
 
   return { xml: updated, changed: updated !== xml };
@@ -95,6 +121,9 @@ class MainActivity : TauriActivity() {
     private const val SHARE_ORIGIN = "https://touched.page"
     private const val MAX_TITLE_CHARS = 300
     private const val MAX_TEXT_CHARS = 2048
+    private const val MAX_QUERY_CHARS = 200
+    private val SAFE_WORK_ID_RE = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private val SAFE_HANDLE_RE = Regex("^[A-Za-z0-9_-]{1,40}$")
   }
 
   private var activeWebView: WebView? = null
@@ -139,7 +168,7 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     activeWebView = webView
     if (pendingShareUrl != null) {
-      // Double-post so share routing runs after WRY's initial loadUrlMainThread("index.html") post.
+      // Double-post so share/deep-link routing runs after WRY's initial loadUrlMainThread("index.html") post.
       webView.post {
         webView.post {
           deliverPendingShare(webView)
@@ -154,7 +183,16 @@ class MainActivity : TauriActivity() {
   }
 
   private fun captureShareIntent(incomingIntent: Intent?): Boolean {
-    if (incomingIntent?.action != Intent.ACTION_SEND) return false
+    if (incomingIntent == null) return false
+
+    if (incomingIntent.action == Intent.ACTION_VIEW) {
+      val rawLink = incomingIntent.dataString ?: incomingIntent.data?.toString() ?: return false
+      val deepLinkUrl = resolveDeepLinkUrl(rawLink) ?: return false
+      pendingShareUrl = deepLinkUrl
+      return true
+    }
+
+    if (incomingIntent.action != Intent.ACTION_SEND) return false
     val mimeType = incomingIntent.type?.lowercase().orEmpty()
     if (mimeType.isNotEmpty() && !mimeType.startsWith("text/")) return false
 
@@ -190,6 +228,113 @@ class MainActivity : TauriActivity() {
       }
     }.trim()
     return cleaned.ifEmpty { null }
+  }
+
+  private fun sanitizeShareUrlParam(raw: String?): String? {
+    val cleaned = sanitizeShareField(raw, MAX_TEXT_CHARS) ?: return null
+    val parsed = try {
+      Uri.parse(cleaned)
+    } catch (_: Exception) {
+      return null
+    }
+    val scheme = parsed.scheme?.lowercase() ?: return null
+    if (scheme != "https" && scheme != "http") return null
+    if (!parsed.userInfo.isNullOrEmpty()) return null
+    if (parsed.host.isNullOrBlank()) return null
+    return cleaned
+  }
+
+  private fun resolveDeepLinkUrl(rawLink: String): String? {
+    if (rawLink.isEmpty() || rawLink.length > MAX_TEXT_CHARS) return null
+    if (rawLink.any { it.isISOControl() }) return null
+    val trimmed = rawLink.trim()
+    if (trimmed.isEmpty() || trimmed.length > MAX_TEXT_CHARS) return null
+    if (trimmed.contains('\\\\') || trimmed.contains('#')) return null
+
+    val schemePrefix = "touched://"
+    if (!trimmed.startsWith(schemePrefix, ignoreCase = true)) return null
+    val rest = trimmed.substring(schemePrefix.length)
+
+    val qIdx = rest.indexOf('?')
+    val routeRaw = if (qIdx >= 0) rest.substring(0, qIdx) else rest
+    val queryRaw = if (qIdx >= 0) rest.substring(qIdx + 1) else null
+
+    if (routeRaw.any { it.isWhitespace() }) return null
+    val lowerRoute = routeRaw.lowercase()
+    if (
+      routeRaw.contains("..") ||
+      lowerRoute.contains("%2e") ||
+      lowerRoute.contains("%2f") ||
+      lowerRoute.contains("%5c") ||
+      lowerRoute.contains("%00")
+    ) {
+      return null
+    }
+
+    val route = routeRaw.removeSuffix("/")
+    if (route.isEmpty() || route.equals("discover", ignoreCase = true)) {
+      return if (queryRaw == null) "$SHARE_ORIGIN/" else null
+    }
+
+    if (route.startsWith("@")) {
+      if (queryRaw != null) return null
+      val handle = route.substring(1)
+      return if (SAFE_HANDLE_RE.matches(handle)) "$SHARE_ORIGIN/@$handle" else null
+    }
+
+    if (route.contains('@') || route.contains(':')) return null
+
+    val parts = route.split('/')
+    if (parts.size > 2) return null
+    val host = parts[0].lowercase()
+    val seg1 = parts.getOrNull(1)
+
+    return when (host) {
+      "works", "work" -> {
+        if (queryRaw != null || seg1 == null || !SAFE_WORK_ID_RE.matches(seg1)) null
+        else "$SHARE_ORIGIN/works/$seg1"
+      }
+      "u" -> {
+        if (queryRaw != null || seg1 == null || !SAFE_HANDLE_RE.matches(seg1)) null
+        else "$SHARE_ORIGIN/@$seg1"
+      }
+      "search" -> {
+        if (seg1 != null) {
+          null
+        } else {
+          val builder = Uri.parse(SHARE_ORIGIN).buildUpon().path("/works/search")
+          if (!queryRaw.isNullOrEmpty()) {
+            val parsedQuery = Uri.parse("$SHARE_ORIGIN/?$queryRaw")
+            val q = sanitizeShareField(parsedQuery.getQueryParameter("q"), MAX_QUERY_CHARS)
+            if (q != null) {
+              builder.appendQueryParameter("q", q)
+            }
+          }
+          builder.build().toString()
+        }
+      }
+      "share" -> {
+        if (seg1 != null) {
+          null
+        } else {
+          val builder = Uri.parse(SHARE_ORIGIN).buildUpon().path("/share")
+          if (!queryRaw.isNullOrEmpty()) {
+            val parsedQuery = Uri.parse("$SHARE_ORIGIN/?$queryRaw")
+            val shareUrl = sanitizeShareUrlParam(parsedQuery.getQueryParameter("url"))
+            val text = sanitizeShareField(parsedQuery.getQueryParameter("text"), MAX_TEXT_CHARS)
+            val title = sanitizeShareField(parsedQuery.getQueryParameter("title"), MAX_TITLE_CHARS)
+            if (shareUrl != null) builder.appendQueryParameter("url", shareUrl)
+            if (text != null) builder.appendQueryParameter("text", text)
+            if (title != null) builder.appendQueryParameter("title", title)
+          }
+          builder.build().toString()
+        }
+      }
+      "write" -> if (seg1 == null && queryRaw == null) "$SHARE_ORIGIN/write" else null
+      "notifications" -> if (seg1 == null && queryRaw == null) "$SHARE_ORIGIN/notifications" else null
+      "settings" -> if (seg1 == null && queryRaw == null) "$SHARE_ORIGIN/settings" else null
+      else -> null
+    }
   }
 
   private fun buildShareRouteUrl(rawSubject: String?, rawText: String?): String? {

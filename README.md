@@ -17,7 +17,8 @@ English | [简体中文](./README.zh-CN.md) | [Main Site](https://touched.page) 
 - **All 5 platforms**: Use `touched.page` in a dedicated app on Windows, macOS, Linux, Android, and iOS, with native window theme sync and external links opening in your default browser.
 - **Self-hosted node switcher**: Connect to your own `touched-node` instance from Settings or the offline screen with automatic `/healthz` verification, and restore the official site anytime.
 - **Offline read-only library & posts**: Automatically saves a sanitized local read-only copy of your library and posts while online so you can search, filter by tier, and read posts offline.
-- **Desktop system tray & shortcuts**: Keep `touched` running in the system tray on close (toggle anytime in Settings) with quick shortcuts to Discover, Search & Add, Write Post, and Offline Reader / Switch Node.
+- **Desktop system tray & shortcuts**: Keep `touched` running in the system tray on close, bring up Search & Add from anywhere with `Alt+Shift+K`, and use `Ctrl/⌘+K` (search) and `Ctrl/⌘+,` (Settings) inside the app. Toggle tray and global shortcut settings anytime in Settings.
+- **Cross-platform `touched://` deep links & update check**: Open works, profiles, search, share, write, notifications, or Settings via `touched://` links, and check for new releases manually in Settings without startup popups.
 - **Android share target & back navigation**: Share work links from other Android apps directly into `touched`, and step back through in-app pages naturally with the Android back gesture.
 - **Complete local Poster PNG export**: Fetch cover images directly on your device and save full PNG posters through the system file picker—no server image proxy needed.
 - **Native OS notifications**: Get system notifications for new comments, replies, and followers while the app is open or running in the background. Toggle anytime in Settings.

@@ -1,5 +1,6 @@
 use std::fmt;
 
+pub mod deep_link;
 pub mod image_bridge;
 pub mod navigation;
 pub mod node_config;
@@ -8,6 +9,7 @@ pub mod offline_snapshot;
 pub mod poster_save;
 pub mod ssrf;
 pub mod text_bridge;
+pub mod update_check;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeError {
@@ -789,22 +791,27 @@ mod tests {
             );
         }
 
-        // Default minimize_to_tray is true when file is missing or corrupt
+        // Default minimize_to_tray and quick_add_shortcut_enabled are true when file is missing or corrupt
         assert_eq!(DesktopPrefs::default().minimize_to_tray, true);
+        assert_eq!(DesktopPrefs::default().quick_add_shortcut_enabled, true);
         assert_eq!(parse_desktop_prefs_json("not json").minimize_to_tray, true);
+        assert_eq!(parse_desktop_prefs_json("not json").quick_add_shortcut_enabled, true);
         assert_eq!(parse_desktop_prefs_json("{}").minimize_to_tray, true);
+        assert_eq!(parse_desktop_prefs_json("{}").quick_add_shortcut_enabled, true);
 
         let prefs_false = DesktopPrefs {
             minimize_to_tray: false,
+            quick_add_shortcut_enabled: false,
             theme: Some(NativeTheme::Light),
             active_node_origin: "https://node.example.com:8443".to_string(),
         };
         let serialized = serialize_desktop_prefs_json(&prefs_false);
         assert_eq!(parse_desktop_prefs_json(&serialized), prefs_false);
 
-        // Legacy desktop-prefs.json without activeNodeOrigin defaults cleanly to https://touched.page
+        // Legacy desktop-prefs.json without activeNodeOrigin or quickAddShortcutEnabled defaults cleanly
         let legacy = parse_desktop_prefs_json("{\"minimizeToTray\":false,\"theme\":\"light\"}");
         assert_eq!(legacy.minimize_to_tray, false);
+        assert_eq!(legacy.quick_add_shortcut_enabled, true);
         assert_eq!(legacy.theme, Some(NativeTheme::Light));
         assert_eq!(legacy.active_node_origin, "https://touched.page");
 
@@ -824,6 +831,7 @@ mod tests {
 
         let prefs_true_dark = DesktopPrefs {
             minimize_to_tray: true,
+            quick_add_shortcut_enabled: true,
             theme: Some(NativeTheme::Dark),
             active_node_origin: "http://127.0.0.1:4411".to_string(),
         };
@@ -1134,5 +1142,307 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(snap_path.parent().unwrap());
+    }
+
+    #[test]
+    fn parses_and_compares_semver_versions_accurately() {
+        use crate::update_check::{is_newer_version, parse_semver};
+
+        let v010 = parse_semver("v0.1.0").unwrap();
+        let v010_plain = parse_semver("0.1.0").unwrap();
+        let v010_alpha1 = parse_semver("v0.1.0-alpha.1").unwrap();
+        let v010_alpha2 = parse_semver("v0.1.0-alpha.2").unwrap();
+        let v010_alpha10 = parse_semver("v0.1.0-alpha.10").unwrap();
+        let v020 = parse_semver("v0.2.0+build.12").unwrap();
+
+        assert_eq!(v010, v010_plain);
+        assert_eq!(v010.to_string(), "0.1.0");
+        assert_eq!(v010_alpha1.to_string(), "0.1.0-alpha.1");
+        assert!(v010_alpha1 < v010_alpha2);
+        assert!(v010_alpha2 < v010_alpha10);
+        assert!(v010_alpha10 < v010);
+        assert!(v010 < v020);
+
+        assert!(!is_newer_version("0.1.0", "v0.1.0"));
+        assert!(!is_newer_version("0.1.0", "v0.1.0-alpha.1"));
+        assert!(is_newer_version("0.1.0-alpha.1", "v0.1.0"));
+        assert!(is_newer_version("0.1.0-alpha.1", "v0.1.0-alpha.2"));
+        assert!(is_newer_version("0.1.0", "v0.2.0"));
+        assert!(!is_newer_version("0.2.0", "v0.1.9"));
+        assert!(!is_newer_version("0.1.0", "not-a-version"));
+        assert!(!is_newer_version("bad", "v0.2.0"));
+
+        for invalid in [
+            "",
+            "v",
+            "0.1",
+            "0.1.0.1",
+            "01.0.0",
+            "0.1.0-",
+            "0.1.0+",
+            "0.1.0-alpha..1",
+            "0.1.0-alpha.01",
+            "0.1.0\n",
+        ] {
+            assert!(
+                parse_semver(invalid).is_err(),
+                "expected semver {invalid:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_github_releases_ignores_drafts_pins_urls_and_handles_empty_repo() {
+        use crate::update_check::{parse_latest_release, validate_pinned_release_url};
+
+        // 0 releases yet -> graceful up_to_date
+        let empty = parse_latest_release("0.1.0", "[]").unwrap();
+        assert_eq!(empty.status, "up_to_date");
+        assert_eq!(empty.current_version, "0.1.0");
+        assert_eq!(empty.latest_version, None);
+        assert_eq!(empty.download_url, None);
+
+        // Drafts and unpinned/evil URLs are strictly ignored; prerelease ignored on stable channel
+        let mixed_json = r#"[
+            {
+                "tag_name": "v0.9.0",
+                "draft": true,
+                "prerelease": false,
+                "html_url": "https://github.com/touched-page/touched-app/releases/tag/v0.9.0"
+            },
+            {
+                "tag_name": "v0.8.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://evil.example/touched-page/touched-app/releases/tag/v0.8.0"
+            },
+            {
+                "tag_name": "v0.3.0-rc.1",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/touched-page/touched-app/releases/tag/v0.3.0-rc.1"
+            },
+            {
+                "tag_name": "v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/touched-page/touched-app/releases/tag/v0.2.0",
+                "published_at": "2026-12-05T12:00:00Z"
+            },
+            {
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/touched-page/touched-app/releases/tag/v0.1.0"
+            }
+        ]"#;
+        let found = parse_latest_release("0.1.0", mixed_json).unwrap();
+        assert_eq!(found.status, "update_available");
+        assert_eq!(found.latest_version.as_deref(), Some("0.2.0"));
+        assert_eq!(
+            found.download_url.as_deref(),
+            Some("https://github.com/touched-page/touched-app/releases/tag/v0.2.0")
+        );
+        assert_eq!(found.published_at.as_deref(), Some("2026-12-05T12:00:00Z"));
+
+        // Already on 0.2.0 -> up_to_date with download_url = None
+        let current_latest = parse_latest_release("0.2.0", mixed_json).unwrap();
+        assert_eq!(current_latest.status, "up_to_date");
+        assert_eq!(current_latest.latest_version.as_deref(), Some("0.2.0"));
+        assert_eq!(current_latest.download_url, None);
+
+        // Prerelease user can upgrade to higher prerelease
+        let pre_upgrade = parse_latest_release("0.1.0-alpha.1", mixed_json).unwrap();
+        assert_eq!(pre_upgrade.status, "update_available");
+        assert_eq!(pre_upgrade.latest_version.as_deref(), Some("0.3.0-rc.1"));
+
+        // Pinned URL validation
+        assert!(validate_pinned_release_url(
+            "https://github.com/touched-page/touched-app/releases/tag/v0.2.0"
+        )
+        .is_ok());
+        for bad_url in [
+            "http://github.com/touched-page/touched-app/releases/tag/v0.2.0",
+            "https://github.com/other-org/touched-app/releases/tag/v0.2.0",
+            "https://github.com/touched-page/touched-app/releases/",
+            "https://github.com/touched-page/touched-app/releases/../../evil/releases/tag/v1",
+            "https://evil.github.com/touched-page/touched-app/releases/tag/v0.2.0",
+            "https://user:pass@github.com/touched-page/touched-app/releases/tag/v0.2.0",
+            "https://github.com:8443/touched-page/touched-app/releases/tag/v0.2.0",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                validate_pinned_release_url(bad_url).is_err(),
+                "expected release url {bad_url} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn checks_app_update_over_http_with_zero_releases_and_new_release() {
+        use crate::update_check::check_app_update_from_url;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // 1. Empty releases array -> up_to_date
+        let empty_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let empty_addr = empty_listener.local_addr().unwrap();
+        let empty_task = tokio::spawn(async move {
+            let (mut socket, _) = empty_listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.contains("touched-app/0.1.0"), "expected User-Agent header");
+            let body = "[]";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let empty_res = check_app_update_from_url(
+            "0.1.0",
+            &format!("http://127.0.0.1:{}/releases", empty_addr.port()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty_res.status, "up_to_date");
+        empty_task.await.unwrap();
+
+        // 2. Valid newer release -> update_available
+        let rel_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rel_addr = rel_listener.local_addr().unwrap();
+        let rel_task = tokio::spawn(async move {
+            let (mut socket, _) = rel_listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"[{"tag_name":"v0.2.0","draft":false,"prerelease":false,"html_url":"https://github.com/touched-page/touched-app/releases/tag/v0.2.0"}]"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let rel_res = check_app_update_from_url(
+            "0.1.0",
+            &format!("http://127.0.0.1:{}/releases", rel_addr.port()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rel_res.status, "update_available");
+        assert_eq!(rel_res.latest_version.as_deref(), Some("0.2.0"));
+        rel_task.await.unwrap();
+    }
+
+    #[test]
+    fn maps_allowlisted_deep_links_and_rejects_traversal_or_injection() {
+        use crate::deep_link::{extract_first_deep_link_arg, resolve_deep_link_url};
+
+        let official = "https://touched.page";
+        let custom = "https://my-node.example:8443";
+
+        assert_eq!(resolve_deep_link_url("touched://", official).unwrap(), "https://touched.page/");
+        assert_eq!(
+            resolve_deep_link_url("touched://discover", official).unwrap(),
+            "https://touched.page/"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://works/k7m4p9x2", official).unwrap(),
+            "https://touched.page/works/k7m4p9x2"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://work/three-body", custom).unwrap(),
+            "https://my-node.example:8443/works/three-body"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://u/lin_01", official).unwrap(),
+            "https://touched.page/@lin_01"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://@lin-dev", custom).unwrap(),
+            "https://my-node.example:8443/@lin-dev"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://search", official).unwrap(),
+            "https://touched.page/works/search"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://search?q=%E6%9E%81%E4%B9%90%E8%BF%AA%E6%96%AF%E7%A7%91&ignored=1", official).unwrap(),
+            "https://touched.page/works/search?q=%E6%9E%81%E4%B9%90%E8%BF%AA%E6%96%AF%E7%A7%91"
+        );
+        assert_eq!(
+            resolve_deep_link_url(
+                "touched://share?url=https%3A%2F%2Fbgm.tv%2Fsubject%2F1&title=Test&text=Hello+World",
+                official
+            )
+            .unwrap(),
+            "https://touched.page/share?url=https%3A%2F%2Fbgm.tv%2Fsubject%2F1&text=Hello+World&title=Test"
+        );
+        // Non-http(s) url param inside share is stripped cleanly
+        assert_eq!(
+            resolve_deep_link_url("touched://share?url=javascript%3Aalert(1)&title=Safe", official)
+                .unwrap(),
+            "https://touched.page/share?title=Safe"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://write", official).unwrap(),
+            "https://touched.page/write"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://notifications", official).unwrap(),
+            "https://touched.page/notifications"
+        );
+        assert_eq!(
+            resolve_deep_link_url("touched://settings", custom).unwrap(),
+            "https://my-node.example:8443/settings"
+        );
+
+        // Strict rejections
+        let oversized = format!("touched://search?q={}", "a".repeat(2050));
+        for bad in [
+            "",
+            "https://touched.page/works/abc",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "touched://admin",
+            "touched://evil.example/works/abc",
+            "touched://works/",
+            "touched://works/../settings",
+            "touched://works/a%2e%2eb",
+            "touched://works/a%2fb",
+            "touched://works/a/b",
+            "touched://works/k7m4p9x2?foo=bar",
+            "touched://u/",
+            "touched://@",
+            "touched://@../admin",
+            "touched://user:pass@works/k7m4p9x2",
+            "touched://works/k7m4p9x2#frag",
+            "touched://works/k7m4p9x2\n",
+            "touched://works\\k7m4p9x2",
+            "touched://settings?admin=1",
+            "touched://write/extra",
+            "touched://notifications/extra",
+            oversized.as_str(),
+        ] {
+            assert!(
+                resolve_deep_link_url(bad, official).is_err(),
+                "expected deep link {bad:?} to be rejected"
+            );
+        }
+
+        // Arg scanner picks first touched:// argument
+        let args = vec![
+            "/usr/bin/touched".to_string(),
+            "--flag".to_string(),
+            "TOUCHED://works/k7m4p9x2".to_string(),
+        ];
+        assert_eq!(
+            extract_first_deep_link_arg(args.iter().skip(1)),
+            Some("TOUCHED://works/k7m4p9x2")
+        );
+        let no_link = vec!["/usr/bin/touched".to_string(), "--minimized".to_string()];
+        assert_eq!(extract_first_deep_link_arg(no_link.iter().skip(1)), None);
     }
 }

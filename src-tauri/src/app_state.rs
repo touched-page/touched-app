@@ -19,10 +19,13 @@ const DESKTOP_PREFS_FILENAME: &str = "desktop-prefs.json";
 
 pub struct AppPrefsState {
     minimize_to_tray: AtomicBool,
+    quick_add_shortcut_enabled: AtomicBool,
     #[cfg(desktop)]
     is_quitting: AtomicBool,
     #[cfg(desktop)]
     tray_ready: AtomicBool,
+    #[cfg(desktop)]
+    shortcuts_ready: AtomicBool,
     theme: Mutex<Option<NativeTheme>>,
     active_node_origin: Mutex<String>,
     prefs_path: Option<PathBuf>,
@@ -49,10 +52,13 @@ impl AppPrefsState {
             .unwrap_or_else(|_| DEFAULT_NODE_ORIGIN.to_string());
         Self {
             minimize_to_tray: AtomicBool::new(prefs.minimize_to_tray),
+            quick_add_shortcut_enabled: AtomicBool::new(prefs.quick_add_shortcut_enabled),
             #[cfg(desktop)]
             is_quitting: AtomicBool::new(false),
             #[cfg(desktop)]
             tray_ready: AtomicBool::new(false),
+            #[cfg(desktop)]
+            shortcuts_ready: AtomicBool::new(false),
             theme: Mutex::new(prefs.theme),
             active_node_origin: Mutex::new(active_origin),
             prefs_path,
@@ -90,6 +96,29 @@ impl AppPrefsState {
         self.minimize_to_tray.store(enabled, Ordering::Release);
         self.persist()?;
         Ok(enabled)
+    }
+
+    #[cfg(desktop)]
+    pub fn quick_add_shortcut_enabled(&self) -> bool {
+        self.quick_add_shortcut_enabled.load(Ordering::Acquire)
+    }
+
+    #[cfg(desktop)]
+    pub fn set_quick_add_shortcut_enabled(&self, enabled: bool) -> Result<bool, String> {
+        self.quick_add_shortcut_enabled
+            .store(enabled, Ordering::Release);
+        self.persist()?;
+        Ok(enabled)
+    }
+
+    #[cfg(desktop)]
+    pub fn mark_shortcuts_ready(&self) {
+        self.shortcuts_ready.store(true, Ordering::Release);
+    }
+
+    #[cfg(desktop)]
+    pub fn shortcuts_ready(&self) -> bool {
+        self.shortcuts_ready.load(Ordering::Acquire)
     }
 
     pub fn current_theme(&self) -> Option<NativeTheme> {
@@ -152,6 +181,7 @@ impl AppPrefsState {
         };
         let prefs = DesktopPrefs {
             minimize_to_tray: self.minimize_to_tray.load(Ordering::Acquire),
+            quick_add_shortcut_enabled: self.quick_add_shortcut_enabled.load(Ordering::Acquire),
             theme: self.current_theme(),
             active_node_origin: self.active_node_origin(),
         };

@@ -44,7 +44,7 @@ class MainActivity : TauriActivity() {
 }
 `;
 
-test('patchAndroidManifest enforces singleTask and injects ACTION_SEND idempotently', () => {
+test('patchAndroidManifest enforces singleTask and injects ACTION_SEND + touched:// ACTION_VIEW idempotently', () => {
   const first = patchAndroidManifest(SAMPLE_TAURI_MANIFEST);
   assert.equal(first.changed, true);
   assert.match(first.xml, /android:launchMode="singleTask"/);
@@ -52,16 +52,31 @@ test('patchAndroidManifest enforces singleTask and injects ACTION_SEND idempoten
   assert.match(first.xml, /<action android:name="android\.intent\.action\.SEND" \/>/);
   assert.match(first.xml, /<category android:name="android\.intent\.category\.DEFAULT" \/>/);
   assert.match(first.xml, /<data android:mimeType="text\/plain" \/>/);
+  assert.match(first.xml, /<action android:name="android\.intent\.action\.VIEW" \/>/);
+  assert.match(first.xml, /<category android:name="android\.intent\.category\.BROWSABLE" \/>/);
+  assert.match(first.xml, /<data android:scheme="touched" \/>/);
 
   const second = patchAndroidManifest(first.xml);
   assert.equal(second.changed, false);
   assert.equal(second.xml, first.xml);
+
+  // Upgrades a legacy manifest that already has ACTION_SEND but lacks touched:// ACTION_VIEW
+  const sendOnlyManifest = first.xml.replace(
+    /\n\s*<intent-filter>\s*<action android:name="android\.intent\.action\.VIEW"[\s\S]*?<\/intent-filter>/,
+    '',
+  );
+  const upgradedManifest = patchAndroidManifest(sendOnlyManifest);
+  assert.equal(upgradedManifest.changed, true);
+  assert.match(upgradedManifest.xml, /<data android:scheme="touched" \/>/);
+  assert.equal((upgradedManifest.xml.match(/android\.intent\.action\.SEND/g) || []).length, 1);
+  assert.equal((upgradedManifest.xml.match(/android:scheme="touched"/g) || []).length, 1);
 
   const noLaunchMode = SAMPLE_TAURI_MANIFEST.replace(/\s*android:launchMode="standard"/, '');
   const patchedNoLaunch = patchAndroidManifest(noLaunchMode);
   assert.equal(patchedNoLaunch.changed, true);
   assert.match(patchedNoLaunch.xml, /android:launchMode="singleTask"/);
   assert.match(patchedNoLaunch.xml, /android\.intent\.action\.SEND/);
+  assert.match(patchedNoLaunch.xml, /android:scheme="touched"/);
 
   assert.throws(
     () => patchAndroidManifest('<manifest><application></application></manifest>'),
@@ -69,7 +84,7 @@ test('patchAndroidManifest enforces singleTask and injects ACTION_SEND idempoten
   );
 });
 
-test('patchMainActivity injects ACTION_SEND routing and Android back-gesture WebView history navigation idempotently', () => {
+test('patchMainActivity injects ACTION_SEND, Back navigation, and allowlisted touched:// ACTION_VIEW routing idempotently', () => {
   const first = patchMainActivity(SAMPLE_TAURI_ACTIVITY);
   assert.equal(first.changed, true);
   assert.ok(first.source.includes(ANDROID_SHARE_MARKER));
@@ -88,6 +103,18 @@ test('patchMainActivity injects ACTION_SEND routing and Android back-gesture Web
   assert.ok(first.source.includes('override fun onNewIntent(intent: Intent)'));
   assert.ok(first.source.includes('override fun onWebViewCreate(webView: WebView)'));
   assert.ok(first.source.includes('Intent.ACTION_SEND'));
+  assert.ok(first.source.includes('Intent.ACTION_VIEW'));
+  assert.ok(first.source.includes('resolveDeepLinkUrl('));
+  assert.ok(first.source.includes('SAFE_WORK_ID_RE = Regex("^[A-Za-z0-9_-]{1,64}$")'));
+  assert.ok(first.source.includes('SAFE_HANDLE_RE = Regex("^[A-Za-z0-9_-]{1,40}$")'));
+  assert.ok(first.source.includes('routeRaw.contains("..")'));
+  assert.ok(first.source.includes("trimmed.contains('\\\\')"));
+  assert.ok(first.source.includes('"works", "work" ->'));
+  assert.ok(first.source.includes('"search" ->'));
+  assert.ok(first.source.includes('"share" ->'));
+  assert.ok(first.source.includes('"write" ->'));
+  assert.ok(first.source.includes('"notifications" ->'));
+  assert.ok(first.source.includes('"settings" ->'));
   assert.ok(first.source.includes('Intent.EXTRA_TEXT'));
   assert.ok(first.source.includes('Intent.EXTRA_SUBJECT'));
   assert.ok(first.source.includes('private const val SHARE_ORIGIN = "https://touched.page"'));
@@ -99,12 +126,15 @@ test('patchMainActivity injects ACTION_SEND routing and Android back-gesture Web
   assert.equal(second.changed, false);
   assert.equal(second.source, first.source);
 
-  // Upgrades a legacy v1 patched MainActivity cleanly to v2 with OnBackPressedCallback
-  const legacyV1 = first.source.replace(ANDROID_SHARE_MARKER, '// touched-android-share-target:v1');
-  const upgraded = patchMainActivity(legacyV1);
-  assert.equal(upgraded.changed, true);
-  assert.ok(upgraded.source.includes(ANDROID_SHARE_MARKER));
-  assert.ok(upgraded.source.includes('OnBackPressedCallback'));
+  // Upgrades legacy v1 and v2 patched MainActivity cleanly to v3
+  for (const legacyMarker of ['// touched-android-share-target:v1', '// touched-android-share-target:v2']) {
+    const legacy = first.source.replace(ANDROID_SHARE_MARKER, legacyMarker);
+    const upgraded = patchMainActivity(legacy);
+    assert.equal(upgraded.changed, true);
+    assert.ok(upgraded.source.includes(ANDROID_SHARE_MARKER));
+    assert.ok(upgraded.source.includes('OnBackPressedCallback'));
+    assert.ok(upgraded.source.includes('Intent.ACTION_VIEW'));
+  }
 });
 
 test('configureAndroidShare patches generated Android tree and is idempotent', () => {
@@ -119,7 +149,10 @@ test('configureAndroidShare patches generated Android tree and is idempotent', (
     const r1 = configureAndroidShare({ projectRoot: tmpRoot });
     assert.equal(r1.manifestChanged, true);
     assert.equal(r1.mainActivityChanged, true);
-    assert.ok(readFileSync(r1.manifestPath, 'utf8').includes('android.intent.action.SEND'));
+    const manifestAfter = readFileSync(r1.manifestPath, 'utf8');
+    assert.ok(manifestAfter.includes('android.intent.action.SEND'));
+    assert.ok(manifestAfter.includes('android.intent.action.VIEW'));
+    assert.ok(manifestAfter.includes('android:scheme="touched"'));
     assert.ok(readFileSync(r1.mainActivityPath, 'utf8').includes(ANDROID_SHARE_MARKER));
 
     const r2 = configureAndroidShare({ projectRoot: tmpRoot });

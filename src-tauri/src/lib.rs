@@ -1,5 +1,7 @@
 mod app_state;
 #[cfg(desktop)]
+mod shortcuts;
+#[cfg(desktop)]
 mod tray;
 
 #[cfg(not(target_os = "ios"))]
@@ -14,6 +16,10 @@ use tauri_plugin_opener::OpenerExt;
 use touched_app_bridge::poster_save::create_unique_scratch_poster_file;
 #[cfg(not(target_os = "ios"))]
 use touched_app_bridge::poster_save::write_poster_png_to_path;
+#[cfg(desktop)]
+use touched_app_bridge::deep_link::extract_first_deep_link_arg;
+#[cfg(any(desktop, target_os = "ios"))]
+use touched_app_bridge::deep_link::resolve_deep_link_url;
 use touched_app_bridge::{
     generate_bridge_nonce,
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
@@ -29,6 +35,7 @@ use touched_app_bridge::{
     poster_save::{decode_and_validate_poster_png, sanitize_poster_filename},
     ssrf::is_trusted_touched_origin,
     text_bridge::{fetch_public_text as fetch_public_text_core, PublicTextOptions},
+    update_check::{check_app_update as check_app_update_core, AppInfo, UpdateCheckResult},
     verify_bridge_nonce,
 };
 
@@ -103,7 +110,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     let nonce_json = serde_json::to_string(nonce).expect("valid nonce string");
     let is_desktop_js = if cfg!(desktop) { "true" } else { "false" };
     let desktop_allowed_cmds = if cfg!(desktop) {
-        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n"
+        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n"
     } else {
         ""
     };
@@ -113,6 +120,12 @@ fn build_bridge_init_script(nonce: &str) -> String {
       },
       setMinimizeToTray: function (enabled) {
         return bridgeInvoke('set_minimize_to_tray', { enabled: Boolean(enabled) });
+      },
+      getQuickAddShortcut: function () {
+        return bridgeInvoke('get_quick_add_shortcut', {});
+      },
+      setQuickAddShortcut: function (enabled) {
+        return bridgeInvoke('set_quick_add_shortcut', { enabled: Boolean(enabled) });
       },
 "#
     } else {
@@ -230,6 +243,8 @@ fn build_bridge_init_script(nonce: &str) -> String {
     save_offline_snapshot: true,
     get_offline_snapshot_meta: true,
     open_offline_reader: true,
+    get_app_info: true,
+    check_app_update: true,
 {desktop_allowed_cmds}  }});
 
   function bridgeInvoke(cmd, payload) {{
@@ -332,6 +347,12 @@ fn build_bridge_init_script(nonce: &str) -> String {
       }},
       openOfflineReader: function () {{
         return bridgeInvoke('open_offline_reader', {{}});
+      }},
+      getAppInfo: function () {{
+        return bridgeInvoke('get_app_info', {{}});
+      }},
+      checkAppUpdate: function () {{
+        return bridgeInvoke('check_app_update', {{}});
       }},
 {desktop_bridge_methods}    }}),
     enumerable: false,
@@ -619,6 +640,99 @@ fn set_minimize_to_tray<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+fn get_quick_add_shortcut<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<bool, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        Ok(app.state::<AppPrefsState>().quick_add_shortcut_enabled())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+async fn set_quick_add_shortcut<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            shortcuts::apply_quick_add_shortcut(&handle, enabled)
+        })
+        .await
+        .map_err(|_| "global_shortcut_task_failed".to_string())??;
+        app.state::<AppPrefsState>()
+            .set_quick_add_shortcut_enabled(enabled)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (&app, enabled);
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+fn get_app_info<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<AppInfo, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    Ok(AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+    })
+}
+
+#[tauri::command]
+async fn check_app_update<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<UpdateCheckResult, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    check_app_update_core(env!("CARGO_PKG_VERSION")).await
+}
+
+#[cfg(any(desktop, target_os = "ios"))]
+fn navigate_to_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, raw_link: &str) {
+    let active_origin = app.state::<AppPrefsState>().active_node_origin();
+    let target_url = match resolve_deep_link_url(raw_link, &active_origin) {
+        Ok(url) => url,
+        Err(err) => {
+            eprintln!("[touched] Ignored invalid deep link: {err}");
+            return;
+        }
+    };
+    let Ok(parsed) = tauri::Url::parse(&target_url) else {
+        return;
+    };
+    #[cfg(desktop)]
+    let target_window = tray::restore_main_window(app);
+    #[cfg(not(desktop))]
+    let target_window = app.get_webview_window("main");
+
+    if let Some(win) = target_window {
+        let _ = win.navigate(parsed);
+    }
+}
+
+#[tauri::command]
 fn get_active_node<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     webview: tauri::Webview<R>,
@@ -731,7 +845,19 @@ pub fn run() {
     let bridge_nonce = generate_bridge_nonce().expect("failed to generate bridge nonce");
     let init_script = build_bridge_init_script(&bridge_nonce);
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(raw_link) = extract_first_deep_link_arg(argv.iter().skip(1)) {
+                navigate_to_deep_link(app, raw_link);
+            } else {
+                let _ = tray::restore_main_window(app);
+            }
+        }));
+    }
+
+    let app = builder
         .manage(BridgeNonceState(bridge_nonce))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -745,13 +871,31 @@ pub fn run() {
             let prefs_state = AppPrefsState::load(app.handle());
             app.manage(prefs_state);
 
-            let window_config = app
+            let mut window_config = app
                 .config()
                 .app
                 .windows
                 .first()
                 .cloned()
                 .ok_or("missing main window config")?;
+
+            #[cfg(desktop)]
+            {
+                let cli_args: Vec<String> = std::env::args().skip(1).collect();
+                if let Some(raw_link) = extract_first_deep_link_arg(&cli_args) {
+                    let active_origin = app.state::<AppPrefsState>().active_node_origin();
+                    match resolve_deep_link_url(raw_link, &active_origin) {
+                        Ok(target_url) => {
+                            if let Ok(parsed) = tauri::Url::parse(&target_url) {
+                                window_config.url = tauri::WebviewUrl::External(parsed);
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[touched] Ignored invalid startup deep link: {err}");
+                        }
+                    }
+                }
+            }
 
             let nav_handle = app.handle().clone();
             let mut window_builder =
@@ -824,6 +968,7 @@ pub fn run() {
                     eprintln!("[touched] System tray initialization skipped: {err}");
                 }
                 tray::attach_close_to_tray_handler(app.handle(), &main_window);
+                shortcuts::init_desktop_shortcuts(app.handle());
             }
             #[cfg(not(desktop))]
             let _ = main_window;
@@ -871,6 +1016,10 @@ pub fn run() {
             get_native_theme,
             get_minimize_to_tray,
             set_minimize_to_tray,
+            get_quick_add_shortcut,
+            set_quick_add_shortcut,
+            get_app_info,
+            check_app_update,
             get_active_node,
             set_active_node,
             probe_node_health,
@@ -888,9 +1037,18 @@ pub fn run() {
         if let tauri::RunEvent::Reopen {
             has_visible_windows: false,
             ..
-        } = _event
+        } = &_event
         {
             let _ = tray::restore_main_window(_app_handle);
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let tauri::RunEvent::Opened { urls } = &_event {
+            for url in urls {
+                if url.scheme().eq_ignore_ascii_case("touched") {
+                    navigate_to_deep_link(_app_handle, url.as_str());
+                    break;
+                }
+            }
         }
     });
 }

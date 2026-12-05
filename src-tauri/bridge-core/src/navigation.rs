@@ -49,6 +49,7 @@ impl NativeTheme {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopPrefs {
     pub minimize_to_tray: bool,
+    pub quick_add_shortcut_enabled: bool,
     pub theme: Option<NativeTheme>,
     pub active_node_origin: String,
 }
@@ -59,6 +60,7 @@ impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             minimize_to_tray: true,
+            quick_add_shortcut_enabled: true,
             theme: None,
             active_node_origin: TOUCHED_ORIGIN.to_string(),
         }
@@ -251,6 +253,9 @@ pub fn parse_desktop_prefs_json(raw: &str) -> DesktopPrefs {
     if let Some(flag) = obj.get("minimizeToTray").and_then(|v| v.as_bool()) {
         prefs.minimize_to_tray = flag;
     }
+    if let Some(flag) = obj.get("quickAddShortcutEnabled").and_then(|v| v.as_bool()) {
+        prefs.quick_add_shortcut_enabled = flag;
+    }
     if let Some(theme_str) = obj.get("theme").and_then(|v| v.as_str()) {
         if let Ok(theme) = parse_native_theme(theme_str) {
             prefs.theme = Some(theme);
@@ -271,6 +276,10 @@ pub fn serialize_desktop_prefs_json(prefs: &DesktopPrefs) -> String {
     map.insert(
         "minimizeToTray".to_string(),
         serde_json::Value::Bool(prefs.minimize_to_tray),
+    );
+    map.insert(
+        "quickAddShortcutEnabled".to_string(),
+        serde_json::Value::Bool(prefs.quick_add_shortcut_enabled),
     );
     if let Some(theme) = prefs.theme {
         map.insert(
