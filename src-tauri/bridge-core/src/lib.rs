@@ -1455,4 +1455,38 @@ mod tests {
         let no_link = vec!["/usr/bin/touched".to_string(), "--minimized".to_string()];
         assert_eq!(extract_first_deep_link_arg(no_link.iter().skip(1)), None);
     }
+
+    #[test]
+    fn resolves_platform_window_chrome_mode_cleanly() {
+        use crate::navigation::{
+            current_window_chrome, window_chrome_for_target_os, WindowChromeMode,
+        };
+
+        assert_eq!(window_chrome_for_target_os("macos"), WindowChromeMode::Overlay);
+        assert_eq!(window_chrome_for_target_os("macOS"), WindowChromeMode::Overlay);
+        assert_eq!(WindowChromeMode::Overlay.as_str(), "overlay");
+        assert!(WindowChromeMode::Overlay.needs_macos_traffic_light_inset());
+        assert!(!WindowChromeMode::Overlay.uses_custom_window_controls());
+
+        for desktop_os in ["windows", "Windows", "linux", "freebsd"] {
+            let mode = window_chrome_for_target_os(desktop_os);
+            assert_eq!(mode, WindowChromeMode::Frameless, "os={desktop_os}");
+            assert_eq!(mode.as_str(), "frameless");
+            assert!(mode.uses_custom_window_controls());
+            assert!(!mode.needs_macos_traffic_light_inset());
+        }
+
+        for mobile_or_other in ["android", "ios", "", "unknown"] {
+            let mode = window_chrome_for_target_os(mobile_or_other);
+            assert_eq!(mode, WindowChromeMode::Native, "os={mobile_or_other}");
+            assert_eq!(mode.as_str(), "native");
+            assert!(!mode.uses_custom_window_controls());
+            assert!(!mode.needs_macos_traffic_light_inset());
+        }
+
+        assert_eq!(
+            current_window_chrome(),
+            window_chrome_for_target_os(std::env::consts::OS)
+        );
+    }
 }

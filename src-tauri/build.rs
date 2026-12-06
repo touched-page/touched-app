@@ -30,6 +30,11 @@ fn main() {
                 "get_installed_game_keys",
                 "launch_local_game",
                 "start_app_oauth",
+                "window_start_dragging",
+                "window_minimize",
+                "window_toggle_maximize",
+                "window_is_maximized",
+                "window_close",
             ]),
         ),
     )

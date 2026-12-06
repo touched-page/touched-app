@@ -40,7 +40,8 @@ use touched_app_bridge::{
     generate_bridge_nonce,
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
     navigation::{
-        classify_webview_navigation_for_origin, parse_native_theme, NavigationDecision,
+        classify_webview_navigation_for_origin, current_window_chrome, parse_native_theme,
+        NavigationDecision,
     },
     node_config::{
         is_local_tauri_origin, probe_node_health as probe_node_health_core, validate_node_origin,
@@ -127,8 +128,35 @@ fn permission_state_label(state: PermissionState) -> &'static str {
 fn build_bridge_init_script(nonce: &str) -> String {
     let nonce_json = serde_json::to_string(nonce).expect("valid nonce string");
     let is_desktop_js = if cfg!(desktop) { "true" } else { "false" };
+    let window_chrome_json =
+        serde_json::to_string(current_window_chrome().as_str()).expect("valid window chrome");
+    let local_desktop_window_cmds = if cfg!(desktop) {
+        "      window_start_dragging: true,\n      window_minimize: true,\n      window_toggle_maximize: true,\n      window_is_maximized: true,\n      window_close: true,\n"
+    } else {
+        ""
+    };
+    let local_desktop_window_methods = if cfg!(desktop) {
+        r#"        windowStartDragging: function () {
+          return localInvoke('window_start_dragging', {});
+        },
+        windowMinimize: function () {
+          return localInvoke('window_minimize', {});
+        },
+        windowToggleMaximize: function () {
+          return localInvoke('window_toggle_maximize', {});
+        },
+        windowIsMaximized: function () {
+          return localInvoke('window_is_maximized', {});
+        },
+        windowClose: function () {
+          return localInvoke('window_close', {});
+        },
+"#
+    } else {
+        ""
+    };
     let desktop_allowed_cmds = if cfg!(desktop) {
-        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    scan_local_game_libraries: true,\n    pick_steam_library_folder: true,\n    get_installed_game_keys: true,\n    launch_local_game: true,\n"
+        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    scan_local_game_libraries: true,\n    pick_steam_library_folder: true,\n    get_installed_game_keys: true,\n    launch_local_game: true,\n    window_start_dragging: true,\n    window_minimize: true,\n    window_toggle_maximize: true,\n    window_is_maximized: true,\n    window_close: true,\n"
     } else {
         ""
     };
@@ -166,6 +194,21 @@ fn build_bridge_init_script(nonce: &str) -> String {
           store: String(store || ''),
           launchId: String(launchId || ''),
         });
+      },
+      windowStartDragging: function () {
+        return bridgeInvoke('window_start_dragging', {});
+      },
+      windowMinimize: function () {
+        return bridgeInvoke('window_minimize', {});
+      },
+      windowToggleMaximize: function () {
+        return bridgeInvoke('window_toggle_maximize', {});
+      },
+      windowIsMaximized: function () {
+        return bridgeInvoke('window_is_maximized', {});
+      },
+      windowClose: function () {
+        return bridgeInvoke('window_close', {});
       },
 "#
     } else {
@@ -229,7 +272,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
       get_offline_snapshot: true,
       open_active_node: true,
       get_native_theme: true,
-    }});
+{local_desktop_window_cmds}    }});
 
     function localInvoke(cmd, payload) {{
       if (window.top !== window.self || window.parent !== window.self) {{
@@ -260,6 +303,17 @@ fn build_bridge_init_script(nonce: &str) -> String {
           invoke: localInvoke,
         }}),
       }}),
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    }});
+
+    Object.defineProperty(window, '__TOUCHED_TAURI_BRIDGE__', {{
+      value: Object.freeze({{
+        platform: 'tauri',
+        isDesktop: {is_desktop_js},
+        windowChrome: {window_chrome_json},
+{local_desktop_window_methods}      }}),
       enumerable: false,
       configurable: false,
       writable: false,
@@ -325,6 +379,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     value: Object.freeze({{
       platform: 'tauri',
       isDesktop: {is_desktop_js},
+      windowChrome: {window_chrome_json},
       fetchImageDataUrl: function (url) {{
         return bridgeInvoke('fetch_image_data_url', {{ url: String(url || '') }});
       }},
@@ -1176,6 +1231,117 @@ fn open_active_node<R: tauri::Runtime>(
     Ok(canonical)
 }
 
+#[tauri::command]
+fn window_start_dragging<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<(), String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        webview
+            .window()
+            .start_dragging()
+            .map_err(|err| format!("window_drag_failed: {err}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+fn window_minimize<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<(), String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        webview
+            .window()
+            .minimize()
+            .map_err(|err| format!("window_minimize_failed: {err}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+fn window_toggle_maximize<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<bool, String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        let window = webview.window();
+        let was_maximized = window
+            .is_maximized()
+            .map_err(|err| format!("window_state_failed: {err}"))?;
+        if was_maximized {
+            window
+                .unmaximize()
+                .map_err(|err| format!("window_unmaximize_failed: {err}"))?;
+            Ok(false)
+        } else {
+            window
+                .maximize()
+                .map_err(|err| format!("window_maximize_failed: {err}"))?;
+            Ok(true)
+        }
+    }
+    #[cfg(not(desktop))]
+    {
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+fn window_is_maximized<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<bool, String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        webview
+            .window()
+            .is_maximized()
+            .map_err(|err| format!("window_state_failed: {err}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+fn window_close<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<(), String> {
+    verify_touched_or_local_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        webview
+            .window()
+            .close()
+            .map_err(|err| format!("window_close_failed: {err}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        Err("desktop_only".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let bridge_nonce = generate_bridge_nonce().expect("failed to generate bridge nonce");
@@ -1295,6 +1461,23 @@ pub fn run() {
                 if let Some(theme) = initial_theme {
                     window_builder = window_builder.theme(Some(tray::to_tauri_theme(theme)));
                 }
+
+                #[cfg(target_os = "macos")]
+                {
+                    window_builder = window_builder
+                        .title_bar_style(tauri::TitleBarStyle::Overlay)
+                        .hidden_title(true);
+                }
+
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                {
+                    window_builder = window_builder.decorations(false);
+                }
+
+                #[cfg(target_os = "windows")]
+                {
+                    window_builder = window_builder.shadow(true);
+                }
             }
 
             let main_window = window_builder.build()?;
@@ -1370,7 +1553,12 @@ pub fn run() {
             open_offline_reader,
             get_offline_snapshot,
             open_active_node,
-            start_app_oauth
+            start_app_oauth,
+            window_start_dragging,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close
         ])
         .build(tauri::generate_context!())
         .expect("error while building touched application");

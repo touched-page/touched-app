@@ -28,6 +28,10 @@
           }
         }
         document.documentElement.setAttribute('data-theme', theme);
+        var tb = window.__TOUCHED_TAURI_BRIDGE__;
+        if (tb && tb.isDesktop !== false && (tb.windowChrome === 'overlay' || tb.windowChrome === 'frameless')) {
+          document.documentElement.setAttribute('data-tp-window-chrome', tb.windowChrome);
+        }
       } catch (err) {
         console.warn('[touched] Initial offline theme detection fallback:', err);
       }
@@ -606,6 +610,115 @@
       align-items: center;
       gap: 8px;
       flex-shrink: 0;
+    }
+
+    /* Desktop Frameless / macOS Overlay Window Chrome (inactive on web & mobile) */
+    .connecting-win-bar,
+    .win-controls {
+      display: none;
+    }
+
+    @media (min-width: 769px) {
+      html[data-tp-window-chrome="overlay"] .connecting-win-bar,
+      html[data-tp-window-chrome="frameless"] .connecting-win-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 52px;
+        z-index: 60;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        padding: 0 12px;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      html[data-tp-window-chrome="overlay"] .app-header-inner {
+        max-width: none;
+        padding-left: 78px;
+        padding-right: 20px;
+      }
+
+      html[data-tp-window-chrome="frameless"] .app-header-inner {
+        max-width: none;
+        padding-left: 24px;
+        padding-right: 12px;
+      }
+
+      html[data-tp-window-chrome="frameless"] .win-controls {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+      }
+
+      html[data-tp-window-chrome="frameless"] .app-header .win-controls {
+        margin-left: 4px;
+        padding-left: 10px;
+      }
+
+      html[data-tp-window-chrome="frameless"] .app-header .win-controls::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 50%;
+        width: 1px;
+        height: 18px;
+        transform: translateY(-50%);
+        background: var(--border-strong);
+        pointer-events: none;
+      }
+
+      html[data-tp-window-chrome="frameless"] .win-btn {
+        box-sizing: border-box;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 34px;
+        height: var(--ctrl-sm);
+        min-height: var(--ctrl-sm);
+        padding: 0;
+        margin: 0;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--ink-secondary);
+        line-height: 1;
+        white-space: nowrap;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 0.14s ease, color 0.14s ease;
+      }
+
+      html[data-tp-window-chrome="frameless"] .win-btn:hover {
+        background: var(--surface-hover);
+        color: var(--ink);
+      }
+
+      html[data-tp-window-chrome="frameless"] .win-btn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      html[data-tp-window-chrome="frameless"] .win-btn[data-win-action="close"]:hover {
+        background: rgba(244, 63, 94, 0.18);
+        color: #FDA4AF;
+      }
+
+      html[data-theme="light"][data-tp-window-chrome="frameless"] .win-btn[data-win-action="close"]:hover {
+        background: rgba(225, 29, 72, 0.12);
+        color: #E11D48;
+      }
+
+      html[data-tp-window-chrome="frameless"] .win-btn svg {
+        width: 14px;
+        height: 14px;
+        display: block;
+        pointer-events: none;
+      }
     }
 
     /* Main Column */
@@ -1675,6 +1788,22 @@
 
   <!-- Minimal Cold-Start Connecting View -->
   <section class="connecting-stage" id="connecting-view" aria-live="polite" hidden>
+    <div class="connecting-win-bar" id="connecting-win-bar" data-win-drag-region>
+      <div class="win-controls" data-win-controls>
+        <button type="button" class="win-btn" data-win-action="minimize" aria-label="">
+          <span data-win-icon aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="3.5" y1="8.5" x2="12.5" y2="8.5" /></svg></span>
+          <span class="sr-only"></span>
+        </button>
+        <button type="button" class="win-btn" data-win-action="maximize" aria-label="">
+          <span data-win-icon aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1.4" /></svg></span>
+          <span class="sr-only"></span>
+        </button>
+        <button type="button" class="win-btn" data-win-action="close" aria-label="">
+          <span data-win-icon aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg></span>
+          <span class="sr-only"></span>
+        </button>
+      </div>
+    </div>
     <div class="connecting-emblem" aria-hidden="true">
       <span class="connecting-glow"></span>
       <svg class="connecting-halo" viewBox="0 0 112 112">
@@ -1703,7 +1832,7 @@
 
   <!-- Offline Read-Only Reader & Node Switcher -->
   <div class="reader-shell" id="reader-shell" hidden>
-    <header class="app-header">
+    <header class="app-header" data-win-drag-region>
       <div class="app-header-inner">
         <div class="header-brand">
           <svg class="header-mark" viewBox="0 0 512 512" aria-hidden="true">
@@ -1735,6 +1864,20 @@
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
             </svg>
           </button>
+          <div class="win-controls" data-win-controls>
+            <button type="button" class="win-btn" data-win-action="minimize" aria-label="">
+              <span data-win-icon aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="3.5" y1="8.5" x2="12.5" y2="8.5" /></svg></span>
+              <span class="sr-only"></span>
+            </button>
+            <button type="button" class="win-btn" data-win-action="maximize" aria-label="">
+              <span data-win-icon aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1.4" /></svg></span>
+              <span class="sr-only"></span>
+            </button>
+            <button type="button" class="win-btn" data-win-action="close" aria-label="">
+              <span data-win-icon aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg></span>
+              <span class="sr-only"></span>
+            </button>
+          </div>
         </div>
       </div>
     </header>
@@ -1910,7 +2053,11 @@
           unnamedProfile: '本地离线副本',
           untitledWork: '未命名作品',
           untitledPost: '无标题随笔',
-          tierFilterAria: '按档位筛选'
+          tierFilterAria: '按档位筛选',
+          winMinimize: '最小化',
+          winMaximize: '最大化',
+          winRestore: '还原',
+          winClose: '关闭'
         },
         'zh-TW': {
           langAttr: 'zh-TW',
@@ -1959,7 +2106,11 @@
           unnamedProfile: '本機離線副本',
           untitledWork: '未命名作品',
           untitledPost: '無標題隨筆',
-          tierFilterAria: '按檔位篩選'
+          tierFilterAria: '按檔位篩選',
+          winMinimize: '最小化',
+          winMaximize: '最大化',
+          winRestore: '還原',
+          winClose: '關閉'
         },
         ja: {
           langAttr: 'ja',
@@ -2008,7 +2159,11 @@
           unnamedProfile: 'オフラインコピー',
           untitledWork: '無題の作品',
           untitledPost: '無題の投稿',
-          tierFilterAria: '評価で絞り込み'
+          tierFilterAria: '評価で絞り込み',
+          winMinimize: '最小化',
+          winMaximize: '最大化',
+          winRestore: '元に戻す',
+          winClose: '閉じる'
         },
         ko: {
           langAttr: 'ko',
@@ -2057,7 +2212,11 @@
           unnamedProfile: '오프라인 사본',
           untitledWork: '제목 없는 작품',
           untitledPost: '제목 없는 포스트',
-          tierFilterAria: '등급 필터'
+          tierFilterAria: '등급 필터',
+          winMinimize: '최소화',
+          winMaximize: '최대화',
+          winRestore: '이전 크기로 복원',
+          winClose: '닫기'
         },
         en: {
           langAttr: 'en',
@@ -2106,7 +2265,11 @@
           unnamedProfile: 'Offline Copy',
           untitledWork: 'Untitled work',
           untitledPost: 'Untitled post',
-          tierFilterAria: 'Filter by tier'
+          tierFilterAria: 'Filter by tier',
+          winMinimize: 'Minimize',
+          winMaximize: 'Maximize',
+          winRestore: 'Restore',
+          winClose: 'Close'
         }
       };
 
@@ -2405,6 +2568,75 @@
         });
       }
 
+      // Desktop Frameless / macOS Overlay Window Chrome
+      var WIN_ICON_MAX_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1.4" /></svg>';
+      var WIN_ICON_RESTORE_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 5.5V3.9a.9.9 0 0 1 .9-.9h5.7a.9.9 0 0 1 .9.9v5.7a.9.9 0 0 1-.9.9H10.5" /><rect x="3" y="5.5" width="7.5" height="7.5" rx="1.2" /></svg>';
+      var WIN_DRAG_IGNORE = 'a, button, input, select, textarea, details, summary, [role="button"], [data-win-controls]';
+      var isWinMaximized = false;
+
+      function getDesktopChromeMode() {
+        var b = window.__TOUCHED_TAURI_BRIDGE__;
+        if (!b || typeof b !== 'object' || b.isDesktop === false) return '';
+        return b.windowChrome === 'overlay' || b.windowChrome === 'frameless' ? b.windowChrome : '';
+      }
+
+      function invokeWindowCmd(methodName, cmdName) {
+        var b = window.__TOUCHED_TAURI_BRIDGE__;
+        if (b && typeof b[methodName] === 'function') {
+          return Promise.resolve(b[methodName]());
+        }
+        if (hasTauriInvoke()) {
+          return invokeTauri(cmdName, {});
+        }
+        return Promise.resolve(null);
+      }
+
+      function applyWinMaximizedState(maximized) {
+        isWinMaximized = Boolean(maximized);
+        var label = isWinMaximized ? t.winRestore : t.winMaximize;
+        var btns = document.querySelectorAll('[data-win-action="maximize"]');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].setAttribute('aria-label', label);
+          btns[i].setAttribute('title', label);
+          btns[i].setAttribute('data-window-maximized', isWinMaximized ? 'true' : 'false');
+          var iconSlot = btns[i].querySelector('[data-win-icon]');
+          if (iconSlot) iconSlot.innerHTML = isWinMaximized ? WIN_ICON_RESTORE_SVG : WIN_ICON_MAX_SVG;
+          var sr = btns[i].querySelector('.sr-only');
+          if (sr) sr.textContent = label;
+        }
+      }
+
+      function syncWindowChromeUi() {
+        var mode = getDesktopChromeMode();
+        if (mode) {
+          document.documentElement.setAttribute('data-tp-window-chrome', mode);
+        } else {
+          document.documentElement.removeAttribute('data-tp-window-chrome');
+        }
+        var minBtns = document.querySelectorAll('[data-win-action="minimize"]');
+        for (var i = 0; i < minBtns.length; i++) {
+          minBtns[i].setAttribute('aria-label', t.winMinimize);
+          minBtns[i].setAttribute('title', t.winMinimize);
+          var minSr = minBtns[i].querySelector('.sr-only');
+          if (minSr) minSr.textContent = t.winMinimize;
+        }
+        var closeBtns = document.querySelectorAll('[data-win-action="close"]');
+        for (var j = 0; j < closeBtns.length; j++) {
+          closeBtns[j].setAttribute('aria-label', t.winClose);
+          closeBtns[j].setAttribute('title', t.winClose);
+          var closeSr = closeBtns[j].querySelector('.sr-only');
+          if (closeSr) closeSr.textContent = t.winClose;
+        }
+        applyWinMaximizedState(isWinMaximized);
+        if (mode === 'frameless') {
+          invokeWindowCmd('windowIsMaximized', 'window_is_maximized').then(function (flag) {
+            if (typeof flag === 'boolean') applyWinMaximizedState(flag);
+          }).catch(function (err) {
+            console.warn('[touched] Window state read skipped:', err);
+          });
+        }
+      }
+
       // Theme management
       function currentTheme() {
         return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
@@ -2520,6 +2752,7 @@
         postsResetFilterBtn.textContent = t.clearFilter;
 
         applyTheme(currentTheme(), false);
+        syncWindowChromeUi();
         updateSearchPlaceholder();
       }
 
@@ -3407,12 +3640,69 @@
         }
       });
 
+      document.addEventListener('pointerdown', function (ev) {
+        if (ev.defaultPrevented || ev.button !== 0 || ev.pointerType === 'touch') return;
+        if (ev.detail && ev.detail > 1) return;
+        if (!getDesktopChromeMode() || window.innerWidth <= 768) return;
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') return;
+        if (!target.closest('[data-win-drag-region]')) return;
+        if (target.closest(WIN_DRAG_IGNORE)) return;
+        invokeWindowCmd('windowStartDragging', 'window_start_dragging').catch(function (err) {
+          console.warn('[touched] Window drag skipped:', err);
+        });
+      });
+
+      document.addEventListener('dblclick', function (ev) {
+        if (ev.defaultPrevented || !getDesktopChromeMode() || window.innerWidth <= 768) return;
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') return;
+        if (!target.closest('[data-win-drag-region]')) return;
+        if (target.closest(WIN_DRAG_IGNORE)) return;
+        invokeWindowCmd('windowToggleMaximize', 'window_toggle_maximize').then(function (nextMax) {
+          if (typeof nextMax === 'boolean') applyWinMaximizedState(nextMax);
+        }).catch(function (err) {
+          console.warn('[touched] Window maximize toggle skipped:', err);
+        });
+      });
+
+      document.addEventListener('click', function (ev) {
+        var target = ev.target;
+        var btn = target && typeof target.closest === 'function' ? target.closest('[data-win-action]') : null;
+        if (!btn) return;
+        ev.preventDefault();
+        if (!getDesktopChromeMode()) return;
+        var action = btn.getAttribute('data-win-action');
+        if (action === 'minimize') {
+          invokeWindowCmd('windowMinimize', 'window_minimize').catch(function (err) {
+            console.warn('[touched] Window minimize skipped:', err);
+          });
+        } else if (action === 'maximize') {
+          invokeWindowCmd('windowToggleMaximize', 'window_toggle_maximize').then(function (nextMax) {
+            if (typeof nextMax === 'boolean') applyWinMaximizedState(nextMax);
+          }).catch(function (err) {
+            console.warn('[touched] Window maximize toggle skipped:', err);
+          });
+        } else if (action === 'close') {
+          invokeWindowCmd('windowClose', 'window_close').catch(function (err) {
+            console.warn('[touched] Window close skipped:', err);
+          });
+        }
+      });
+
       var resizeTimer = null;
       window.addEventListener('resize', function () {
         if (resizeTimer) clearTimeout(resizeTimer);
         resizeTimer = setTimeout(function () {
           if (state.activeTab === 'works' && !worksPanel.hidden) {
             updateNoteClampButtons();
+          }
+          if (getDesktopChromeMode() === 'frameless') {
+            invokeWindowCmd('windowIsMaximized', 'window_is_maximized').then(function (flag) {
+              if (typeof flag === 'boolean') applyWinMaximizedState(flag);
+            }).catch(function (err) {
+              console.warn('[touched] Window resize state check skipped:', err);
+            });
           }
         }, 120);
       });

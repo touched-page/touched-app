@@ -14,7 +14,7 @@ English | [简体中文](./README.zh-CN.md) | [Main Site](https://touched.page) 
 
 ## Highlights
 
-- **All 5 platforms**: Use `touched.page` in a dedicated app on Windows, macOS, Linux, Android, and iOS, with native window theme sync and external links opening in your default browser.
+- **All 5 platforms & integrated desktop titlebar**: Use `touched.page` in a dedicated app on Windows, macOS, Linux, Android, and iOS. Desktop windows blend into the top navigation bar (native overlay traffic lights on macOS, frameless window controls on Windows and Linux, with header drag and double-click maximize), stay synced with light/dark themes, and open external links in your default browser.
 - **System browser sign-in**: Signing in with Google, GitHub, or Linux.DO opens your system browser so you can reuse existing browser logins and passkeys, then returns automatically to `touched`.
 - **Self-hosted node switcher**: Connect to your own `touched-node` instance from Settings or the offline screen with automatic `/healthz` verification, and restore the official site anytime.
 - **Offline read-only library & posts**: Automatically saves a sanitized local read-only copy of your library and posts while online so you can search, filter by tier, and read posts offline.

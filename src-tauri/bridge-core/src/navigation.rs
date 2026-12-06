@@ -30,6 +30,45 @@ pub enum NativeTheme {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowChromeMode {
+    Overlay,
+    Frameless,
+    Native,
+}
+
+impl WindowChromeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Overlay => "overlay",
+            Self::Frameless => "frameless",
+            Self::Native => "native",
+        }
+    }
+
+    pub fn uses_custom_window_controls(self) -> bool {
+        matches!(self, Self::Frameless)
+    }
+
+    pub fn needs_macos_traffic_light_inset(self) -> bool {
+        matches!(self, Self::Overlay)
+    }
+}
+
+pub fn window_chrome_for_target_os(os: &str) -> WindowChromeMode {
+    match os.trim().to_ascii_lowercase().as_str() {
+        "macos" => WindowChromeMode::Overlay,
+        "windows" | "linux" | "freebsd" | "dragonfly" | "netbsd" | "openbsd" => {
+            WindowChromeMode::Frameless
+        }
+        _ => WindowChromeMode::Native,
+    }
+}
+
+pub fn current_window_chrome() -> WindowChromeMode {
+    window_chrome_for_target_os(std::env::consts::OS)
+}
+
 impl NativeTheme {
     pub fn as_str(self) -> &'static str {
         match self {
