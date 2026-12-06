@@ -26,6 +26,9 @@ fn main() {
                 "get_native_theme",
                 "scan_local_steam_library",
                 "pick_steam_library_folder",
+                "scan_local_game_libraries",
+                "get_installed_game_keys",
+                "launch_local_game",
             ]),
         ),
     )

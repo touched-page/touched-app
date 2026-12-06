@@ -1,6 +1,8 @@
 use std::fmt;
 
 pub mod deep_link;
+pub mod game_launch;
+pub mod game_scanners;
 pub mod image_bridge;
 pub mod navigation;
 pub mod node_config;
@@ -28,6 +30,8 @@ pub enum BridgeError {
     InvalidNavigation(&'static str),
     InvalidTheme(&'static str),
     InvalidSteamPath(&'static str),
+    InvalidLaunchRequest(&'static str),
+    GameNotInstalled,
     IoFailed(String),
 }
 
@@ -50,6 +54,8 @@ impl fmt::Display for BridgeError {
             Self::InvalidNavigation(msg) => write!(f, "invalid_navigation: {msg}"),
             Self::InvalidTheme(msg) => write!(f, "invalid_theme: {msg}"),
             Self::InvalidSteamPath(msg) => write!(f, "invalid_steam_path: {msg}"),
+            Self::InvalidLaunchRequest(msg) => write!(f, "invalid_launch_request: {msg}"),
+            Self::GameNotInstalled => write!(f, "game_not_installed"),
             Self::IoFailed(msg) => write!(f, "io_failed: {msg}"),
         }
     }

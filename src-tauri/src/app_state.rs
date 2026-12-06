@@ -3,8 +3,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
+#[cfg(desktop)]
+use std::time::{Duration, Instant};
 
 use tauri::Manager;
+#[cfg(desktop)]
+use touched_app_bridge::game_launch::InstalledGameKey;
 use touched_app_bridge::{
     navigation::{read_desktop_prefs, write_desktop_prefs, DesktopPrefs, NativeTheme},
     node_config::{validate_node_origin, DEFAULT_NODE_ORIGIN},
@@ -16,6 +20,8 @@ use touched_app_bridge::{
 };
 
 const DESKTOP_PREFS_FILENAME: &str = "desktop-prefs.json";
+#[cfg(desktop)]
+const INSTALLED_GAMES_CACHE_TTL: Duration = Duration::from_secs(60);
 
 pub struct AppPrefsState {
     minimize_to_tray: AtomicBool,
@@ -26,6 +32,8 @@ pub struct AppPrefsState {
     tray_ready: AtomicBool,
     #[cfg(desktop)]
     shortcuts_ready: AtomicBool,
+    #[cfg(desktop)]
+    installed_games_cache: Mutex<Option<(Instant, Vec<InstalledGameKey>)>>,
     theme: Mutex<Option<NativeTheme>>,
     active_node_origin: Mutex<String>,
     prefs_path: Option<PathBuf>,
@@ -59,6 +67,8 @@ impl AppPrefsState {
             tray_ready: AtomicBool::new(false),
             #[cfg(desktop)]
             shortcuts_ready: AtomicBool::new(false),
+            #[cfg(desktop)]
+            installed_games_cache: Mutex::new(None),
             theme: Mutex::new(prefs.theme),
             active_node_origin: Mutex::new(active_origin),
             prefs_path,
@@ -150,6 +160,29 @@ impl AppPrefsState {
         self.tray_ready.load(Ordering::Acquire)
             && !self.is_quitting.load(Ordering::Acquire)
             && self.minimize_to_tray.load(Ordering::Acquire)
+    }
+
+    #[cfg(desktop)]
+    pub fn cached_installed_games(&self) -> Option<Vec<InstalledGameKey>> {
+        let guard = self
+            .installed_games_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (ts, keys) = guard.as_ref()?;
+        if ts.elapsed() < INSTALLED_GAMES_CACHE_TTL {
+            Some(keys.clone())
+        } else {
+            None
+        }
+    }
+
+    #[cfg(desktop)]
+    pub fn set_cached_installed_games(&self, keys: Vec<InstalledGameKey>) {
+        let mut guard = self
+            .installed_games_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some((Instant::now(), keys));
     }
 
     pub fn save_offline_snapshot(&self, raw_json: &str) -> Result<OfflineSnapshotMeta, String> {

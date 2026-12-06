@@ -19,10 +19,18 @@ use touched_app_bridge::poster_save::write_poster_png_to_path;
 #[cfg(desktop)]
 use touched_app_bridge::deep_link::extract_first_deep_link_arg;
 #[cfg(desktop)]
+use touched_app_bridge::game_launch::{build_launcher_uri, resolve_verified_launch_uri};
+#[cfg(desktop)]
+use touched_app_bridge::game_scanners::{
+    scan_local_game_libraries as scan_local_game_libraries_core, to_installed_game_keys,
+};
+#[cfg(desktop)]
 use touched_app_bridge::steam_scanner::scan_local_steam_library as scan_local_steam_library_core;
 #[cfg(any(desktop, target_os = "ios"))]
 use touched_app_bridge::deep_link::resolve_deep_link_url;
 use touched_app_bridge::{
+    game_launch::InstalledGameKey,
+    game_scanners::LocalGamesScanResult,
     generate_bridge_nonce,
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
     navigation::{
@@ -113,7 +121,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     let nonce_json = serde_json::to_string(nonce).expect("valid nonce string");
     let is_desktop_js = if cfg!(desktop) { "true" } else { "false" };
     let desktop_allowed_cmds = if cfg!(desktop) {
-        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    pick_steam_library_folder: true,\n"
+        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    scan_local_game_libraries: true,\n    pick_steam_library_folder: true,\n    get_installed_game_keys: true,\n    launch_local_game: true,\n"
     } else {
         ""
     };
@@ -135,8 +143,22 @@ fn build_bridge_init_script(nonce: &str) -> String {
           customDir: customDir == null || String(customDir).trim() === '' ? null : String(customDir),
         });
       },
+      scanLocalGameLibraries: function (customDir) {
+        return bridgeInvoke('scan_local_game_libraries', {
+          customDir: customDir == null || String(customDir).trim() === '' ? null : String(customDir),
+        });
+      },
       pickSteamLibraryFolder: function () {
         return bridgeInvoke('pick_steam_library_folder', {});
+      },
+      getInstalledGameKeys: function () {
+        return bridgeInvoke('get_installed_game_keys', {});
+      },
+      launchLocalGame: function (store, launchId) {
+        return bridgeInvoke('launch_local_game', {
+          store: String(store || ''),
+          launchId: String(launchId || ''),
+        });
       },
 "#
     } else {
@@ -720,6 +742,128 @@ async fn scan_local_steam_library<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn scan_local_game_libraries<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    custom_dir: Option<String>,
+) -> Result<LocalGamesScanResult, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        let is_default_scan = custom_dir
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            scan_local_game_libraries_core(custom_dir.as_deref()).map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|_| "game_scan_task_failed".to_string())??;
+        if is_default_scan {
+            let keys = to_installed_game_keys(&result.games);
+            app.state::<AppPrefsState>().set_cached_installed_games(keys);
+        }
+        Ok(result)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, custom_dir);
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+async fn get_installed_game_keys<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<Vec<InstalledGameKey>, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        if let Some(cached) = app.state::<AppPrefsState>().cached_installed_games() {
+            return Ok(cached);
+        }
+        let scanned = tauri::async_runtime::spawn_blocking(|| {
+            scan_local_game_libraries_core(None).map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|_| "game_scan_task_failed".to_string())??;
+        let keys = to_installed_game_keys(&scanned.games);
+        app.state::<AppPrefsState>()
+            .set_cached_installed_games(keys.clone());
+        Ok(keys)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
+async fn launch_local_game<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    store: String,
+    launch_id: String,
+) -> Result<(), String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        // Fail fast on invalid store or launch_id syntax before touching filesystem
+        let _ = build_launcher_uri(&store, &launch_id).map_err(|err| err.to_string())?;
+
+        let (installed, from_cache) =
+            if let Some(cached) = app.state::<AppPrefsState>().cached_installed_games() {
+                (cached, true)
+            } else {
+                let scanned = tauri::async_runtime::spawn_blocking(|| {
+                    scan_local_game_libraries_core(None).map_err(|err| err.to_string())
+                })
+                .await
+                .map_err(|_| "game_scan_task_failed".to_string())??;
+                let keys = to_installed_game_keys(&scanned.games);
+                app.state::<AppPrefsState>()
+                    .set_cached_installed_games(keys.clone());
+                (keys, false)
+            };
+
+        let uri = match resolve_verified_launch_uri(&store, &launch_id, &installed) {
+            Ok(uri) => uri,
+            Err(_) if from_cache => {
+                // Re-scan once on cache miss in case the game was just installed
+                let scanned = tauri::async_runtime::spawn_blocking(|| {
+                    scan_local_game_libraries_core(None).map_err(|err| err.to_string())
+                })
+                .await
+                .map_err(|_| "game_scan_task_failed".to_string())??;
+                let fresh = to_installed_game_keys(&scanned.games);
+                app.state::<AppPrefsState>()
+                    .set_cached_installed_games(fresh.clone());
+                resolve_verified_launch_uri(&store, &launch_id, &fresh)
+                    .map_err(|err| err.to_string())?
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+
+        app.opener()
+            .open_url(uri, None::<&str>)
+            .map_err(|err| format!("launch_failed: {err}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, store, launch_id);
+        Err("desktop_only".to_string())
+    }
+}
+
+#[tauri::command]
 async fn pick_steam_library_folder<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     webview: tauri::Webview<R>,
@@ -732,7 +876,7 @@ async fn pick_steam_library_folder<R: tauri::Runtime>(
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
             .file()
-            .set_title("Select Steam Library Folder")
+            .set_title("Select Game Library Folder")
             .pick_folder(move |picked| {
                 let _ = tx.send(picked);
             });
@@ -1087,7 +1231,10 @@ pub fn run() {
             get_quick_add_shortcut,
             set_quick_add_shortcut,
             scan_local_steam_library,
+            scan_local_game_libraries,
             pick_steam_library_folder,
+            get_installed_game_keys,
+            launch_local_game,
             get_app_info,
             check_app_update,
             get_active_node,

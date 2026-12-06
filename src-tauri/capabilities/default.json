@@ -28,6 +28,9 @@
     "allow-get-offline-snapshot-meta",
     "allow-open-offline-reader",
     "allow-scan-local-steam-library",
-    "allow-pick-steam-library-folder"
+    "allow-pick-steam-library-folder",
+    "allow-scan-local-game-libraries",
+    "allow-get-installed-game-keys",
+    "allow-launch-local-game"
   ]
 }
