@@ -30,7 +30,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: OS, browser / Node / Docker / Android version, and whether using touched.page or touched-node.
+      description: OS, browser / Node / Docker / touched app version, and whether using touched.page or touched-node.
       placeholder: "Ubuntu 24.04, Docker 27, Chrome 131, touched-node latest"
     validations:
       required: true

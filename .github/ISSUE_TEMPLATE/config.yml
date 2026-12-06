@@ -3,6 +3,9 @@ contact_links:
   - name: Official Documentation & Browser Tools (EN / ZH)
     url: https://touched-page.github.io/guide/app
     about: Setup guides, open protocol playground, and rule validator.
+  - name: General Product Feedback & Feature Requests
+    url: https://github.com/touched-page/feedback/issues
+    about: Public bug reports and feature suggestions for touched.page.
   - name: touched.page Live Site & Guidelines
     url: https://touched.page/guidelines
     about: Community guidelines, privacy policy, and abuse/security contact.

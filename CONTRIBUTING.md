@@ -17,7 +17,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml -p touched-app-bridge
 
 1. **Keep content simple**: Stick to **Reviews (`评价`)** and **Posts (`随笔`)** rather than adding extra overlapping feed types.
 2. **Protect privacy and mature media**: Never proxy or cache mature work covers on the server, and never expose private items, archived items, mutes, or opt-in links on public endpoints.
-3. **Keep external node fetches on the client**: External `touched.json` subscriptions load directly in the browser (or on-device with public-network address checks on Android).
+3. **Keep external node fetches on the client**: External `touched.json` subscriptions load directly in the browser (and on-device fetches in `touched-app` block local and private network addresses).
 4. **Plain copy and monochrome icons**: Keep interface text factual and concise across languages; use simple linear SVG icons instead of color emojis.
 5. **Check both themes**: Verify visual changes in both Dark mode and Light mode.
 6. **Focused PRs**: Keep each pull request scoped to one clear fix, rule pack, or feature with matching tests.
