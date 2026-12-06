@@ -227,6 +227,11 @@ pub fn classify_webview_navigation(url: &Url) -> NavigationDecision {
     classify_webview_navigation_for_origin(url, TOUCHED_ORIGIN)
 }
 
+pub fn validate_external_browser_url(raw: &str) -> Result<String, BridgeError> {
+    let parsed = validate_https_public_url(raw)?;
+    Ok(parsed.to_string())
+}
+
 pub fn validate_tray_route_for_origin(
     raw_path: &str,
     active_node_origin: &str,

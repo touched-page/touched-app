@@ -1494,4 +1494,44 @@ mod tests {
             window_chrome_for_target_os(std::env::consts::OS)
         );
     }
+
+    #[test]
+    fn validates_external_browser_urls_and_classifies_external_work_links() {
+        use crate::navigation::{
+            classify_webview_navigation, validate_external_browser_url, NavigationDecision,
+        };
+
+        for ok_url in [
+            "https://bgm.tv/subject/400602",
+            "https://store.steampowered.com/app/632470/Disco_Elysium/",
+            "https://vndb.org/v17",
+            "https://movie.douban.com/subject/1292052/",
+        ] {
+            let validated = validate_external_browser_url(ok_url).unwrap();
+            let parsed = url::Url::parse(&validated).unwrap();
+            assert_eq!(
+                classify_webview_navigation(&parsed),
+                NavigationDecision::ExternalBrowser,
+                "url={ok_url}"
+            );
+        }
+
+        for bad_url in [
+            "",
+            "http://bgm.tv/subject/400602",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "intent://bgm.tv/#Intent;scheme=https;end",
+            "https://user:pass@bgm.tv/subject/1",
+            "https://127.0.0.1/admin",
+            "https://192.168.1.10/panel",
+            "https://localhost/secret",
+            "https://bgm.tv/subject/1\nfoo",
+        ] {
+            assert!(
+                validate_external_browser_url(bad_url).is_err(),
+                "expected bad external url {bad_url:?} to be rejected"
+            );
+        }
+    }
 }

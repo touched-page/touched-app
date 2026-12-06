@@ -11,11 +11,14 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 #[cfg(not(target_os = "ios"))]
 use tauri_plugin_fs::{FsExt, OpenOptions};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_opener::OpenerExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
 #[cfg(target_os = "android")]
 use touched_app_bridge::android_updater::download_and_verify_android_apk;
+#[cfg(target_os = "android")]
+use touched_app_bridge::navigation::NativeTheme;
 #[cfg(target_os = "ios")]
 use touched_app_bridge::poster_save::create_unique_scratch_poster_file;
 #[cfg(not(target_os = "ios"))]
@@ -45,7 +48,7 @@ use touched_app_bridge::{
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
     navigation::{
         classify_webview_navigation_for_origin, current_window_chrome, parse_native_theme,
-        NavigationDecision,
+        validate_external_browser_url, NavigationDecision,
     },
     node_config::{
         is_local_tauri_origin, probe_node_health as probe_node_health_core, validate_node_origin,
@@ -693,6 +696,166 @@ async fn send_native_notification<R: tauri::Runtime>(
         .map_err(|err| format!("notification_show_failed: {err}"))
 }
 
+#[cfg(target_os = "android")]
+fn apply_android_system_bar_theme<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    theme: NativeTheme,
+) {
+    let is_light = matches!(theme, NativeTheme::Light);
+    if let Err(err) = webview.with_webview(move |platform_webview| {
+        platform_webview
+            .jni_handle()
+            .exec(move |env, activity, _webview| {
+                if activity.is_null() {
+                    return;
+                }
+                if let Err(err) = env.call_method(
+                    activity,
+                    "applySystemBarTheme",
+                    "(Z)V",
+                    &[jni::objects::JValue::from(is_light)],
+                ) {
+                    let _ = env.exception_clear();
+                    eprintln!("[touched] Android applySystemBarTheme JNI call failed: {err}");
+                }
+            });
+    }) {
+        eprintln!("[touched] Android system bar theme dispatch failed: {err}");
+    }
+}
+
+#[cfg(target_os = "android")]
+fn apply_android_system_bar_theme_window<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    theme: NativeTheme,
+) {
+    let is_light = matches!(theme, NativeTheme::Light);
+    if let Err(err) = window.with_webview(move |platform_webview| {
+        platform_webview
+            .jni_handle()
+            .exec(move |env, activity, _webview| {
+                if activity.is_null() {
+                    return;
+                }
+                if let Err(err) = env.call_method(
+                    activity,
+                    "applySystemBarTheme",
+                    "(Z)V",
+                    &[jni::objects::JValue::from(is_light)],
+                ) {
+                    let _ = env.exception_clear();
+                    eprintln!("[touched] Android applySystemBarTheme JNI call failed: {err}");
+                }
+            });
+    }) {
+        eprintln!("[touched] Android system bar theme dispatch failed: {err}");
+    }
+}
+
+#[cfg(target_os = "android")]
+fn open_android_external_url_via_jni<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: String) {
+    let Ok(safe_url) = validate_external_browser_url(&url) else {
+        return;
+    };
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(main_window) = app_handle.get_webview_window("main") else {
+            eprintln!("[touched] Android external URL skipped: main window unavailable");
+            return;
+        };
+        if let Err(err) = main_window.with_webview(move |platform_webview| {
+            platform_webview
+                .jni_handle()
+                .exec(move |env, activity, _webview| {
+                    if activity.is_null() {
+                        return;
+                    }
+                    let Ok(j_url) = env.new_string(&safe_url) else {
+                        let _ = env.exception_clear();
+                        return;
+                    };
+                    if let Err(err) = env.call_method(
+                        activity,
+                        "openExternalUrl",
+                        "(Ljava/lang/String;)Z",
+                        &[jni::objects::JValue::Object(&j_url)],
+                    ) {
+                        let _ = env.exception_clear();
+                        eprintln!("[touched] Android openExternalUrl JNI call failed: {err}");
+                    }
+                });
+        }) {
+            eprintln!("[touched] Android external URL dispatch failed: {err}");
+        }
+    });
+}
+
+#[cfg(target_os = "android")]
+fn open_android_external_url_and_await<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    url: String,
+) -> Result<tokio::sync::oneshot::Receiver<Result<bool, String>>, String> {
+    let safe_url = validate_external_browser_url(&url).map_err(|err| err.to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<bool, String>>();
+    let tx_cell = std::sync::Mutex::new(Some(tx));
+    webview
+        .with_webview(move |platform_webview| {
+            platform_webview
+                .jni_handle()
+                .exec(move |env, activity, _webview| {
+                    let outcome = (|| -> Result<bool, String> {
+                        if activity.is_null() {
+                            return Err("android_activity_unavailable".to_string());
+                        }
+                        let j_url = env
+                            .new_string(&safe_url)
+                            .map_err(|err| format!("android_jni_string_failed: {err}"))?;
+                        let call_res = env.call_method(
+                            activity,
+                            "openExternalUrl",
+                            "(Ljava/lang/String;)Z",
+                            &[jni::objects::JValue::Object(&j_url)],
+                        );
+                        let val = match call_res {
+                            Ok(v) => v,
+                            Err(err) => {
+                                let _ = env.exception_clear();
+                                return Err(format!("android_jni_call_failed: {err}"));
+                            }
+                        };
+                        val.z()
+                            .map_err(|err| format!("android_jni_return_type_failed: {err}"))
+                    })();
+                    if let Some(sender) =
+                        tx_cell.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    {
+                        let _ = sender.send(outcome);
+                    }
+                });
+        })
+        .map_err(|err| format!("android_webview_dispatch_failed: {err}"))?;
+    Ok(rx)
+}
+
+fn open_external_url_async<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: String) {
+    #[cfg(target_os = "android")]
+    {
+        open_android_external_url_via_jni(app, url);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let Ok(safe_url) = validate_external_browser_url(&url) else {
+            return;
+        };
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = handle.opener().open_url(&safe_url, None::<&str>) {
+                eprintln!("[touched] Failed to open external URL in system browser: {err}");
+            }
+        });
+    }
+}
+
 #[tauri::command]
 fn set_native_theme<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -708,6 +871,10 @@ fn set_native_theme<R: tauri::Runtime>(
     {
         let window = webview.window();
         tray::apply_window_theme(&window, &webview, parsed);
+    }
+    #[cfg(target_os = "android")]
+    {
+        apply_android_system_bar_theme(&webview, parsed);
     }
     Ok(())
 }
@@ -1224,7 +1391,7 @@ async fn start_app_oauth<R: tauri::Runtime>(
         })
     }
 
-    #[cfg(not(desktop))]
+    #[cfg(target_os = "android")]
     {
         let _ = &loopback_state.0;
         let start_url = build_app_oauth_start_url(
@@ -1236,9 +1403,40 @@ async fn start_app_oauth<R: tauri::Runtime>(
         )
         .map_err(|err| err.to_string())?;
 
-        app.opener()
-            .open_url(start_url, None::<&str>)
-            .map_err(|err| format!("oauth_open_browser_failed: {err}"))
+        let rx = open_android_external_url_and_await(&webview, start_url)
+            .map_err(|err| format!("oauth_open_browser_failed: {err}"))?;
+        let opened = rx
+            .await
+            .map_err(|_| "oauth_open_browser_failed: dispatch_dropped".to_string())?
+            .map_err(|err| format!("oauth_open_browser_failed: {err}"))?;
+        if opened {
+            Ok(())
+        } else {
+            Err("oauth_open_browser_failed: rejected_url".to_string())
+        }
+    }
+
+    #[cfg(all(not(desktop), not(target_os = "android")))]
+    {
+        let _ = &loopback_state.0;
+        let start_url = build_app_oauth_start_url(
+            &active_origin,
+            &provider,
+            return_to.as_deref(),
+            invite_code.as_deref(),
+            None,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            app_handle
+                .opener()
+                .open_url(start_url, None::<&str>)
+                .map_err(|err| format!("oauth_open_browser_failed: {err}"))
+        })
+        .await
+        .map_err(|err| format!("oauth_open_browser_failed: {err}"))?
     }
 }
 
@@ -1552,13 +1750,7 @@ pub fn run() {
                         match classify_webview_navigation_for_origin(url, &active_origin) {
                             NavigationDecision::InApp => true,
                             NavigationDecision::ExternalBrowser => {
-                                if let Err(err) =
-                                    nav_handle.opener().open_url(url.as_str(), None::<&str>)
-                                {
-                                    eprintln!(
-                                        "[touched] Failed to open external URL in system browser: {err}"
-                                    );
-                                }
+                                open_external_url_async(&nav_handle, url.to_string());
                                 false
                             }
                             NavigationDecision::Block => false,
@@ -1579,13 +1771,7 @@ pub fn run() {
                             }
                         }
                         NavigationDecision::ExternalBrowser => {
-                            if let Err(err) =
-                                new_win_handle.opener().open_url(url.as_str(), None::<&str>)
-                            {
-                                eprintln!(
-                                    "[touched] Failed to open external popup URL in system browser: {err}"
-                                );
-                            }
+                            open_external_url_async(&new_win_handle, url.to_string());
                         }
                         NavigationDecision::Block => {}
                     }
@@ -1633,6 +1819,12 @@ pub fn run() {
                 }
                 tray::attach_close_to_tray_handler(app.handle(), &main_window);
                 shortcuts::init_desktop_shortcuts(app.handle());
+            }
+            #[cfg(target_os = "android")]
+            {
+                if let Some(theme) = app.state::<AppPrefsState>().current_theme() {
+                    apply_android_system_bar_theme_window(&main_window, theme);
+                }
             }
             #[cfg(not(desktop))]
             let _ = main_window;

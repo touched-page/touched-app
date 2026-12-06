@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v4';
+export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v5';
+export const ANDROID_PROGUARD_MARKER = '# touched-android-proguard:v1';
 
 export const TOUCHED_FILE_PATHS_XML = [
   '<?xml version="1.0" encoding="utf-8"?>',
@@ -17,6 +18,25 @@ export const TOUCHED_FILE_PATHS_XML = [
 
 const REQUEST_INSTALL_PACKAGES_SNIPPET =
   '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />';
+
+const BROWSER_QUERIES_INTENTS_SNIPPET = [
+  '        <intent>',
+  '            <action android:name="android.intent.action.VIEW" />',
+  '            <category android:name="android.intent.category.BROWSABLE" />',
+  '            <data android:scheme="https" />',
+  '        </intent>',
+  '        <intent>',
+  '            <action android:name="android.intent.action.VIEW" />',
+  '            <category android:name="android.intent.category.BROWSABLE" />',
+  '            <data android:scheme="http" />',
+  '        </intent>',
+].join('\n');
+
+const BROWSER_QUERIES_SNIPPET = [
+  '    <queries>',
+  BROWSER_QUERIES_INTENTS_SNIPPET,
+  '    </queries>',
+].join('\n');
 
 const FILE_PROVIDER_SNIPPET = [
   '        <provider',
@@ -144,6 +164,23 @@ export function patchAndroidManifest(xml) {
     updated = updated.replace(appCloseRe, (_match, indent) => `${FILE_PROVIDER_SNIPPET}\n${indent}</application>`);
   }
 
+  const queriesBlockRe = /<queries\b[^>]*>([\s\S]*?)<\/queries>/;
+  const queriesMatch = queriesBlockRe.exec(updated);
+  if (queriesMatch) {
+    const inner = queriesMatch[1];
+    if (!inner.includes('android:scheme="https"') || !inner.includes('android.intent.action.VIEW')) {
+      updated = updated.replace(queriesBlockRe, (full) =>
+        full.replace(/<\/queries>$/, `${BROWSER_QUERIES_INTENTS_SNIPPET}\n    </queries>`),
+      );
+    }
+  } else {
+    const appOpenIdx = updated.indexOf('<application');
+    if (appOpenIdx === -1) {
+      throw new Error('Could not locate <application> element in AndroidManifest.xml');
+    }
+    updated = `${updated.slice(0, appOpenIdx)}${BROWSER_QUERIES_SNIPPET}\n    ${updated.slice(appOpenIdx)}`;
+  }
+
   return { xml: updated, changed: updated !== xml };
 }
 
@@ -162,6 +199,7 @@ export function patchMainActivity(kotlinSource) {
 package ${packageName}
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -170,6 +208,7 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import java.io.File
 
 class MainActivity : TauriActivity() {
@@ -189,8 +228,55 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    val nightModeFlags = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    applySystemBarTheme(nightModeFlags != Configuration.UI_MODE_NIGHT_YES)
     registerBackNavigationCallback()
     captureShareIntent(intent)
+  }
+
+  fun applySystemBarTheme(isLight: Boolean) {
+    runOnUiThread {
+      try {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = isLight
+        controller.isAppearanceLightNavigationBars = isLight
+      } catch (_: Throwable) {
+        // Ignore window insets controller errors during activity lifecycle transitions.
+      }
+    }
+  }
+
+  fun openExternalUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.length > MAX_TEXT_CHARS) return false
+    if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
+    val parsed = try {
+      Uri.parse(trimmed)
+    } catch (_: Throwable) {
+      return false
+    }
+    val scheme = parsed.scheme?.lowercase() ?: return false
+    if (scheme != "https" && scheme != "http") return false
+    if (!parsed.userInfo.isNullOrEmpty() || parsed.host.isNullOrBlank()) return false
+    runOnUiThread {
+      try {
+        val browsableIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+          addCategory(Intent.CATEGORY_BROWSABLE)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(browsableIntent)
+      } catch (_: Throwable) {
+        try {
+          val fallbackIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+          startActivity(fallbackIntent)
+        } catch (_: Throwable) {
+          // Never allow ActivityNotFoundException / SecurityException to crash the app.
+        }
+      }
+    }
+    return true
   }
 
   private fun registerBackNavigationCallback() {
@@ -462,9 +548,35 @@ class MainActivity : TauriActivity() {
 `;
 
   if (kotlinSource === generated) {
-    return { source: kotlinSource, changed: false };
+    return { source: kotlinSource, changed: false, packageName };
   }
-  return { source: generated, changed: true };
+  return { source: generated, changed: true, packageName };
+}
+
+export function patchProguardRules(existingContent, packageName) {
+  const pkg = String(packageName || '').trim().replace(/`/g, '');
+  if (!pkg) {
+    throw new Error('Package name is required for proguard-rules.pro');
+  }
+  const block = [
+    ANDROID_PROGUARD_MARKER,
+    `-keep class ${pkg}.MainActivity {`,
+    '  public java.lang.String installCachedUpdateApk();',
+    '  public void applySystemBarTheme(boolean);',
+    '  public boolean openExternalUrl(java.lang.String);',
+    '}',
+  ].join('\n');
+
+  const source = typeof existingContent === 'string' ? existingContent : '';
+  const blockRe = /# touched-android-proguard:v\d+\n-keep class [^\n]+MainActivity \{[\s\S]*?\n\}/;
+  let updated;
+  if (blockRe.test(source)) {
+    updated = source.replace(blockRe, () => block);
+  } else {
+    const trimmed = source.trimEnd();
+    updated = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+  }
+  return { content: updated, changed: updated !== source };
 }
 
 function findMainActivityFile(javaRoot) {
@@ -485,7 +597,8 @@ function findMainActivityFile(javaRoot) {
 }
 
 export function configureAndroidShare({ projectRoot }) {
-  const androidMainDir = join(projectRoot, 'src-tauri', 'gen', 'android', 'app', 'src', 'main');
+  const androidAppDir = join(projectRoot, 'src-tauri', 'gen', 'android', 'app');
+  const androidMainDir = join(androidAppDir, 'src', 'main');
   const manifestPath = join(androidMainDir, 'AndroidManifest.xml');
   if (!existsSync(manifestPath)) {
     throw new Error(`AndroidManifest.xml not found at ${manifestPath}`);
@@ -517,6 +630,13 @@ export function configureAndroidShare({ projectRoot }) {
     writeFileSync(filePathsPath, TOUCHED_FILE_PATHS_XML, 'utf8');
   }
 
+  const proguardPath = join(androidAppDir, 'proguard-rules.pro');
+  const existingProguard = existsSync(proguardPath) ? readFileSync(proguardPath, 'utf8') : '';
+  const proguardResult = patchProguardRules(existingProguard, activityResult.packageName);
+  if (proguardResult.changed) {
+    writeFileSync(proguardPath, proguardResult.content, 'utf8');
+  }
+
   return {
     manifestPath,
     manifestChanged: manifestResult.changed,
@@ -524,6 +644,8 @@ export function configureAndroidShare({ projectRoot }) {
     mainActivityChanged: activityResult.changed,
     filePathsPath,
     filePathsChanged,
+    proguardPath,
+    proguardChanged: proguardResult.changed,
   };
 }
 
@@ -535,6 +657,6 @@ if (isDirectCli) {
   const projectRoot = resolve(process.argv[2] || resolve(scriptDir, '..'));
   const result = configureAndroidShare({ projectRoot });
   console.log(
-    `[configure-android-share] manifest=${result.manifestChanged ? 'patched' : 'unchanged'} (${result.manifestPath}), mainActivity=${result.mainActivityChanged ? 'patched' : 'unchanged'} (${result.mainActivityPath}), filePaths=${result.filePathsChanged ? 'written' : 'unchanged'} (${result.filePathsPath})`,
+    `[configure-android-share] manifest=${result.manifestChanged ? 'patched' : 'unchanged'} (${result.manifestPath}), mainActivity=${result.mainActivityChanged ? 'patched' : 'unchanged'} (${result.mainActivityPath}), filePaths=${result.filePathsChanged ? 'written' : 'unchanged'} (${result.filePathsPath}), proguard=${result.proguardChanged ? 'patched' : 'unchanged'} (${result.proguardPath})`,
   );
 }

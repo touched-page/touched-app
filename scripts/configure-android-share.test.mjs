@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  ANDROID_PROGUARD_MARKER,
   ANDROID_SHARE_MARKER,
   TOUCHED_FILE_PATHS_XML,
   configureAndroidShare,
   patchAndroidManifest,
   patchMainActivity,
+  patchProguardRules,
 } from './configure-android-share.mjs';
 
 const SAMPLE_TAURI_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
@@ -63,6 +65,9 @@ test('patchAndroidManifest enforces singleTask and injects ACTION_SEND + touched
   assert.match(first.xml, /android:grantUriPermissions="true"/);
   assert.match(first.xml, /android:resource="@xml\/touched_file_paths"/);
   assert.equal((first.xml.match(/androidx\.core\.content\.FileProvider/g) || []).length, 1);
+  assert.match(first.xml, /<queries>[\s\S]*?<action android:name="android\.intent\.action\.VIEW" \/>[\s\S]*?<data android:scheme="https" \/>[\s\S]*?<\/queries>/);
+  assert.match(first.xml, /<queries>[\s\S]*?<data android:scheme="http" \/>[\s\S]*?<\/queries>/);
+  assert.equal((first.xml.match(/<queries>/g) || []).length, 1);
 
   const second = patchAndroidManifest(first.xml);
   assert.equal(second.changed, false);
@@ -168,16 +173,29 @@ test('patchMainActivity injects ACTION_SEND, Back navigation, and allowlisted to
   assert.ok(first.source.includes('FileProvider.getUriForFile(this, authority, apkFile)'));
   assert.ok(first.source.includes('"application/vnd.android.package-archive"'));
   assert.ok(first.source.includes('Intent.FLAG_GRANT_READ_URI_PERMISSION'));
+  assert.ok(first.source.includes('import android.content.res.Configuration'));
+  assert.ok(first.source.includes('import androidx.core.view.WindowCompat'));
+  assert.ok(first.source.includes('Configuration.UI_MODE_NIGHT_MASK'));
+  assert.ok(first.source.includes('Configuration.UI_MODE_NIGHT_YES'));
+  assert.ok(first.source.includes('fun applySystemBarTheme(isLight: Boolean)'));
+  assert.ok(first.source.includes('WindowCompat.getInsetsController(window, window.decorView)'));
+  assert.ok(first.source.includes('controller.isAppearanceLightStatusBars = isLight'));
+  assert.ok(first.source.includes('controller.isAppearanceLightNavigationBars = isLight'));
+  assert.ok(first.source.includes('fun openExternalUrl(rawUrl: String): Boolean'));
+  assert.ok(first.source.includes('Intent.CATEGORY_BROWSABLE'));
+  assert.ok(first.source.includes('Intent.FLAG_ACTIVITY_NEW_TASK'));
+  assert.ok(first.source.includes('catch (_: Throwable)'));
 
   const second = patchMainActivity(first.source);
   assert.equal(second.changed, false);
   assert.equal(second.source, first.source);
 
-  // Upgrades legacy v1, v2, and v3 patched MainActivity cleanly to v4
+  // Upgrades legacy v1..v4 patched MainActivity cleanly to v5
   for (const legacyMarker of [
     '// touched-android-share-target:v1',
     '// touched-android-share-target:v2',
     '// touched-android-share-target:v3',
+    '// touched-android-share-target:v4',
   ]) {
     const legacy = first.source.replace(ANDROID_SHARE_MARKER, legacyMarker);
     const upgraded = patchMainActivity(legacy);
@@ -186,7 +204,18 @@ test('patchMainActivity injects ACTION_SEND, Back navigation, and allowlisted to
     assert.ok(upgraded.source.includes('OnBackPressedCallback'));
     assert.ok(upgraded.source.includes('Intent.ACTION_VIEW'));
     assert.ok(upgraded.source.includes('installCachedUpdateApk'));
+    assert.ok(upgraded.source.includes('applySystemBarTheme'));
+    assert.ok(upgraded.source.includes('openExternalUrl'));
   }
+
+  const pg1 = patchProguardRules('# existing rules\n', 'page.touched.app');
+  assert.equal(pg1.changed, true);
+  assert.ok(pg1.content.includes(ANDROID_PROGUARD_MARKER));
+  assert.ok(pg1.content.includes('-keep class page.touched.app.MainActivity'));
+  assert.ok(pg1.content.includes('public void applySystemBarTheme(boolean);'));
+  assert.ok(pg1.content.includes('public boolean openExternalUrl(java.lang.String);'));
+  assert.ok(pg1.content.includes('public java.lang.String installCachedUpdateApk();'));
+  assert.equal(patchProguardRules(pg1.content, 'page.touched.app').changed, false);
 });
 
 test('configureAndroidShare patches generated Android tree and is idempotent', () => {
@@ -202,13 +231,19 @@ test('configureAndroidShare patches generated Android tree and is idempotent', (
     assert.equal(r1.manifestChanged, true);
     assert.equal(r1.mainActivityChanged, true);
     assert.equal(r1.filePathsChanged, true);
+    assert.equal(r1.proguardChanged, true);
     const manifestAfter = readFileSync(r1.manifestPath, 'utf8');
     assert.ok(manifestAfter.includes('android.intent.action.SEND'));
     assert.ok(manifestAfter.includes('android.intent.action.VIEW'));
     assert.ok(manifestAfter.includes('android:scheme="touched"'));
+    assert.ok(manifestAfter.includes('<queries>'));
+    assert.ok(manifestAfter.includes('android:scheme="https"'));
     assert.ok(manifestAfter.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
     assert.ok(manifestAfter.includes('android:resource="@xml/touched_file_paths"'));
     assert.ok(readFileSync(r1.mainActivityPath, 'utf8').includes(ANDROID_SHARE_MARKER));
+    const proguardAfter = readFileSync(r1.proguardPath, 'utf8');
+    assert.ok(proguardAfter.includes(ANDROID_PROGUARD_MARKER));
+    assert.ok(proguardAfter.includes('public boolean openExternalUrl(java.lang.String);'));
     const filePathsXml = readFileSync(r1.filePathsPath, 'utf8');
     assert.equal(filePathsXml, TOUCHED_FILE_PATHS_XML);
     assert.ok(filePathsXml.includes('<cache-path name="updates" path="updates/" />'));
@@ -217,6 +252,7 @@ test('configureAndroidShare patches generated Android tree and is idempotent', (
     assert.equal(r2.manifestChanged, false);
     assert.equal(r2.mainActivityChanged, false);
     assert.equal(r2.filePathsChanged, false);
+    assert.equal(r2.proguardChanged, false);
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
