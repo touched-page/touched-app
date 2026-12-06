@@ -1,5 +1,6 @@
 use std::fmt;
 
+pub mod app_oauth;
 pub mod deep_link;
 pub mod game_launch;
 pub mod game_scanners;

@@ -357,7 +357,7 @@
       to { transform: rotate(360deg); }
     }
 
-    /* Connecting State */
+    /* Connecting State — Flagship Launch Lockup (Dark #0B0F17 & Light #F8FAFC) */
     .connecting-stage {
       min-height: 100dvh;
       display: flex;
@@ -365,35 +365,150 @@
       align-items: center;
       justify-content: center;
       text-align: center;
-      padding: calc(24px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px));
+      padding: calc(24px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px)) calc(24px + 6vh + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px));
+    }
+
+    .connecting-emblem {
+      position: relative;
+      width: 112px;
+      height: 112px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 24px;
+    }
+
+    .connecting-glow {
+      position: absolute;
+      inset: -14px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(244, 231, 211, 0.14) 0%, rgba(96, 165, 250, 0.08) 46%, transparent 72%);
+      pointer-events: none;
+      animation: tpAmbientPulse 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    html[data-theme="light"] .connecting-glow {
+      background: radial-gradient(circle, rgba(247, 91, 71, 0.11) 0%, rgba(37, 99, 235, 0.07) 48%, transparent 72%);
+    }
+
+    .connecting-halo {
+      position: absolute;
+      inset: 0;
+      width: 112px;
+      height: 112px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .connecting-halo-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.075);
+      stroke-width: 1.5;
+    }
+
+    html[data-theme="light"] .connecting-halo-track {
+      stroke: rgba(15, 23, 42, 0.08);
+    }
+
+    .connecting-halo-sweep {
+      fill: none;
+      stroke: url(#tpHaloArc);
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      transform-origin: 56px 56px;
+      animation: tpOrbitSweep 2.1s cubic-bezier(0.55, 0.12, 0.45, 0.88) infinite;
+    }
+
+    html[data-theme="light"] .connecting-halo-sweep {
+      stroke: url(#tpHaloArcLight);
     }
 
     .connecting-mark {
-      width: 56px;
-      height: 56px;
+      position: relative;
+      z-index: 1;
+      width: 92px;
+      height: 92px;
       display: block;
-      margin-bottom: 18px;
-      animation: tpBreathe 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      border-radius: 50%;
+      box-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.06);
     }
 
-    @keyframes tpBreathe {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.78; transform: scale(0.975); }
+    html[data-theme="light"] .connecting-mark {
+      box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+    }
+
+    .connecting-dot-shimmer {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: tpDotShimmer 2.6s ease-in-out infinite;
+    }
+
+    @keyframes tpOrbitSweep {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes tpAmbientPulse {
+      0%, 100% { opacity: 0.72; transform: scale(0.96); }
+      50% { opacity: 1; transform: scale(1.04); }
+    }
+
+    @keyframes tpDotShimmer {
+      0%, 100% { opacity: 1; filter: brightness(1); }
+      50% { opacity: 0.88; filter: brightness(1.14); }
     }
 
     .connecting-title {
-      margin: 0 0 6px;
-      font-size: 1.0625rem;
+      margin: 0 0 18px;
+      font-size: 1.5rem;
       font-weight: 700;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
       color: var(--ink);
+    }
+
+    .connecting-title-tld {
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    .connecting-bar {
+      position: relative;
+      width: 120px;
+      height: 2.5px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.09);
+      margin-bottom: 14px;
+    }
+
+    html[data-theme="light"] .connecting-bar {
+      background: rgba(15, 23, 42, 0.09);
+    }
+
+    .connecting-bar-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 44%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent 0%, var(--accent) 45%, #93C5FD 70%, transparent 100%);
+      animation: tpBarGlide 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    html[data-theme="light"] .connecting-bar-fill {
+      background: linear-gradient(90deg, transparent 0%, #3B82F6 45%, #2563EB 70%, transparent 100%);
+    }
+
+    @keyframes tpBarGlide {
+      0% { transform: translateX(-115%); }
+      100% { transform: translateX(255%); }
     }
 
     .connecting-copy {
       margin: 0;
-      font-size: 0.875rem;
+      font-size: 0.88rem;
+      font-weight: 500;
       color: var(--ink-secondary);
-      max-width: 340px;
+      max-width: 320px;
       overflow-wrap: anywhere;
     }
 
@@ -1493,6 +1608,20 @@
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
       }
+      .connecting-halo-sweep {
+        animation: none !important;
+        opacity: 0.65;
+      }
+      .connecting-glow,
+      .connecting-dot-shimmer {
+        animation: none !important;
+      }
+      .connecting-bar-fill {
+        animation: none !important;
+        left: 28%;
+        transform: none !important;
+        opacity: 0.72;
+      }
     }
   </style>
 </head>
@@ -1517,6 +1646,16 @@
         <stop offset="54%" stop-color="#F75B47" />
         <stop offset="100%" stop-color="#E04332" />
       </linearGradient>
+      <linearGradient id="tpHaloArc" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#60A5FA" stop-opacity="0" />
+        <stop offset="48%" stop-color="#93C5FD" stop-opacity="0.72" />
+        <stop offset="100%" stop-color="#F4E7D3" stop-opacity="0.92" />
+      </linearGradient>
+      <linearGradient id="tpHaloArcLight" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#2563EB" stop-opacity="0" />
+        <stop offset="52%" stop-color="#3B82F6" stop-opacity="0.65" />
+        <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0.88" />
+      </linearGradient>
       <symbol id="tp-brand-mark" viewBox="0 0 512 512">
         <g clip-path="url(#tpClip)">
           <circle cx="256" cy="256" r="256" fill="url(#tpPaper)" />
@@ -1536,10 +1675,29 @@
 
   <!-- Minimal Cold-Start Connecting View -->
   <section class="connecting-stage" id="connecting-view" aria-live="polite" hidden>
-    <svg class="connecting-mark" viewBox="0 0 512 512" aria-hidden="true">
-      <use href="#tp-brand-mark" />
-    </svg>
-    <h1 class="connecting-title">touched.page</h1>
+    <div class="connecting-emblem" aria-hidden="true">
+      <span class="connecting-glow"></span>
+      <svg class="connecting-halo" viewBox="0 0 112 112">
+        <circle class="connecting-halo-track" cx="56" cy="56" r="53.5" />
+        <circle class="connecting-halo-sweep" cx="56" cy="56" r="53.5" stroke-dasharray="78 260" />
+      </svg>
+      <svg class="connecting-mark" viewBox="0 0 512 512">
+        <g clip-path="url(#tpClip)">
+          <circle cx="256" cy="256" r="256" fill="url(#tpPaper)" />
+          <g transform="translate(256, 256) scale(0.96) translate(-241, -247)">
+            <g transform="translate(-26, 4) rotate(-3.5 222 256)">
+              <path d="M 178 128 C 179 107 194 94 212 95 C 230 96 242 110 241 130 C 239 154 238 166 238 176 C 238 180 241 182 246 181 C 261 178 275 175 288 172 C 305 168 318 179 320 194 C 322 210 311 222 295 225 C 279 228 262 231 245 233 C 239 234 237 237 237 243 C 237 268 239 290 243 306 C 248 327 258 338 273 337 C 280 336 286 333 291 329 C 301 320 316 323 322 335 C 328 346 325 361 313 370 C 297 383 279 390 257 390 C 211 390 183 359 178 307 C 176 287 175 264 175 244 C 175 239 172 236 166 237 C 153 238 141 239 130 240 C 113 241 101 230 101 214 C 101 198 112 187 129 186 C 142 185 155 184 168 183 C 174 182 176 180 176 174 C 176 160 177 144 178 128 Z" fill="url(#tpInk)" />
+            </g>
+            <g class="connecting-dot-shimmer" transform="translate(370, 348)">
+              <path d="M 1 -35.5 C 21.5 -36 36.5 -20 36 1 C 35.5 21.5 20 36.5 -1 36 C -21.5 35.5 -36.5 20 -36 -1 C -35.5 -21.5 -19.5 -35 1 -35.5 Z" fill="url(#tpDot)" />
+            </g>
+          </g>
+          <circle cx="256" cy="256" r="255" fill="none" stroke="#26324D" stroke-opacity="0.1" stroke-width="3" />
+        </g>
+      </svg>
+    </div>
+    <h1 class="connecting-title">touched<span class="connecting-title-tld">.page</span></h1>
+    <div class="connecting-bar" aria-hidden="true"><span class="connecting-bar-fill"></span></div>
     <p class="connecting-copy" id="connecting-copy"></p>
   </section>
 

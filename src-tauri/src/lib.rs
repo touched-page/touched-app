@@ -25,10 +25,16 @@ use touched_app_bridge::game_scanners::{
     scan_local_game_libraries as scan_local_game_libraries_core, to_installed_game_keys,
 };
 #[cfg(desktop)]
+use touched_app_bridge::app_oauth::{
+    await_loopback_oauth_code, bind_loopback_oauth_listener, build_app_oauth_exchange_url,
+    LOOPBACK_OAUTH_TIMEOUT_SECS,
+};
+#[cfg(desktop)]
 use touched_app_bridge::steam_scanner::scan_local_steam_library as scan_local_steam_library_core;
 #[cfg(any(desktop, target_os = "ios"))]
 use touched_app_bridge::deep_link::resolve_deep_link_url;
 use touched_app_bridge::{
+    app_oauth::build_app_oauth_start_url,
     game_launch::InstalledGameKey,
     game_scanners::LocalGamesScanResult,
     generate_bridge_nonce,
@@ -53,6 +59,7 @@ use touched_app_bridge::{
 use app_state::{local_offline_reader_url, AppPrefsState};
 
 struct BridgeNonceState(String);
+struct PendingOAuthLoopback(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -278,6 +285,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     open_offline_reader: true,
     get_app_info: true,
     check_app_update: true,
+    start_app_oauth: true,
 {desktop_allowed_cmds}  }});
 
   function bridgeInvoke(cmd, payload) {{
@@ -386,6 +394,13 @@ fn build_bridge_init_script(nonce: &str) -> String {
       }},
       checkAppUpdate: function () {{
         return bridgeInvoke('check_app_update', {{}});
+      }},
+      startAppOAuth: function (provider, returnTo, inviteCode) {{
+        return bridgeInvoke('start_app_oauth', {{
+          provider: String(provider || ''),
+          returnTo: returnTo == null || String(returnTo).trim() === '' ? null : String(returnTo),
+          inviteCode: inviteCode == null || String(inviteCode).trim() === '' ? null : String(inviteCode),
+        }});
       }},
 {desktop_bridge_methods}    }}),
     enumerable: false,
@@ -921,6 +936,115 @@ async fn check_app_update<R: tauri::Runtime>(
     check_app_update_core(env!("CARGO_PKG_VERSION")).await
 }
 
+#[tauri::command]
+async fn start_app_oauth<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    loopback_state: tauri::State<'_, PendingOAuthLoopback>,
+    bridge_nonce: String,
+    provider: String,
+    return_to: Option<String>,
+    invite_code: Option<String>,
+) -> Result<(), String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    let active_origin = app.state::<AppPrefsState>().active_node_origin();
+
+    #[cfg(desktop)]
+    {
+        // Validate inputs before canceling any active listener or binding a port.
+        let _ = build_app_oauth_start_url(
+            &active_origin,
+            &provider,
+            return_to.as_deref(),
+            invite_code.as_deref(),
+            None,
+        )
+        .map_err(|err| err.to_string())?;
+
+        if let Some(prev_tx) = loopback_state
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = prev_tx.send(());
+        }
+
+        let (listener, port) = bind_loopback_oauth_listener()
+            .await
+            .map_err(|err| err.to_string())?;
+
+        let start_url = build_app_oauth_start_url(
+            &active_origin,
+            &provider,
+            return_to.as_deref(),
+            invite_code.as_deref(),
+            Some(port),
+        )
+        .map_err(|err| err.to_string())?;
+
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        {
+            let mut guard = loopback_state.0.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(cancel_tx);
+        }
+
+        let app_handle = app.clone();
+        let origin_for_task = active_origin.clone();
+        tauri::async_runtime::spawn(async move {
+            match await_loopback_oauth_code(listener, cancel_rx, LOOPBACK_OAUTH_TIMEOUT_SECS)
+                .await
+            {
+                Ok(code) => match build_app_oauth_exchange_url(&origin_for_task, &code) {
+                    Ok(exchange_url) => {
+                        if let Ok(parsed) = tauri::Url::parse(&exchange_url) {
+                            if let Some(win) = tray::restore_main_window(&app_handle) {
+                                let _ = win.navigate(parsed);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[touched] Invalid app OAuth exchange URL: {err}");
+                    }
+                },
+                Err(err) => {
+                    eprintln!("[touched] App OAuth loopback ended without code: {err}");
+                }
+            }
+        });
+
+        app.opener().open_url(start_url, None::<&str>).map_err(|err| {
+            if let Some(tx) = loopback_state
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = tx.send(());
+            }
+            format!("oauth_open_browser_failed: {err}")
+        })
+    }
+
+    #[cfg(not(desktop))]
+    {
+        let _ = &loopback_state.0;
+        let start_url = build_app_oauth_start_url(
+            &active_origin,
+            &provider,
+            return_to.as_deref(),
+            invite_code.as_deref(),
+            None,
+        )
+        .map_err(|err| err.to_string())?;
+
+        app.opener()
+            .open_url(start_url, None::<&str>)
+            .map_err(|err| format!("oauth_open_browser_failed: {err}"))
+    }
+}
+
 #[cfg(any(desktop, target_os = "ios"))]
 fn navigate_to_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, raw_link: &str) {
     let active_origin = app.state::<AppPrefsState>().active_node_origin();
@@ -1071,6 +1195,7 @@ pub fn run() {
 
     let app = builder
         .manage(BridgeNonceState(bridge_nonce))
+        .manage(PendingOAuthLoopback(std::sync::Mutex::new(None)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
@@ -1244,7 +1369,8 @@ pub fn run() {
             get_offline_snapshot_meta,
             open_offline_reader,
             get_offline_snapshot,
-            open_active_node
+            open_active_node,
+            start_app_oauth
         ])
         .build(tauri::generate_context!())
         .expect("error while building touched application");

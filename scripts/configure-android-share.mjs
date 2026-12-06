@@ -124,6 +124,7 @@ class MainActivity : TauriActivity() {
     private const val MAX_QUERY_CHARS = 200
     private val SAFE_WORK_ID_RE = Regex("^[A-Za-z0-9_-]{1,64}$")
     private val SAFE_HANDLE_RE = Regex("^[A-Za-z0-9_-]{1,40}$")
+    private val SAFE_OAUTH_CODE_RE = Regex("^[A-Za-z0-9_-]{32,128}$")
   }
 
   private var activeWebView: WebView? = null
@@ -333,6 +334,20 @@ class MainActivity : TauriActivity() {
       "write" -> if (seg1 == null && queryRaw == null) "$SHARE_ORIGIN/write" else null
       "notifications" -> if (seg1 == null && queryRaw == null) "$SHARE_ORIGIN/notifications" else null
       "settings" -> if (seg1 == null && queryRaw == null) "$SHARE_ORIGIN/settings" else null
+      "auth" -> {
+        if (seg1 == null || !seg1.equals("callback", ignoreCase = true) || queryRaw.isNullOrEmpty()) {
+          null
+        } else {
+          val parsedQuery = Uri.parse("$SHARE_ORIGIN/?$queryRaw")
+          val names = parsedQuery.queryParameterNames
+          val code = parsedQuery.getQueryParameter("code")
+          if (names.size == 1 && names.contains("code") && parsedQuery.getQueryParameters("code").size == 1 && code != null && SAFE_OAUTH_CODE_RE.matches(code)) {
+            "$SHARE_ORIGIN/auth/app-exchange?code=$code"
+          } else {
+            null
+          }
+        }
+      }
       else -> null
     }
   }

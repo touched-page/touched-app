@@ -31,6 +31,7 @@
     "allow-pick-steam-library-folder",
     "allow-scan-local-game-libraries",
     "allow-get-installed-game-keys",
-    "allow-launch-local-game"
+    "allow-launch-local-game",
+    "allow-start-app-oauth"
   ]
 }

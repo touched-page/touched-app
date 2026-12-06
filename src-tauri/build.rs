@@ -29,6 +29,7 @@ fn main() {
                 "scan_local_game_libraries",
                 "get_installed_game_keys",
                 "launch_local_game",
+                "start_app_oauth",
             ]),
         ),
     )

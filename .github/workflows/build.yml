@@ -24,8 +24,10 @@ jobs:
       - name: Run bridge-core unit tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p touched-app-bridge
 
-      - name: Run Android share script unit tests
-        run: node --test scripts/configure-android-share.test.mjs
+      - name: Run Android helper script unit tests
+        run: |
+          node --test scripts/configure-android-share.test.mjs
+          node --test scripts/apply-android-adaptive-icon.test.mjs
 
   linux:
     needs: rust-tests
@@ -212,8 +214,10 @@ jobs:
           echo "Pre-icon sha256: ${BEFORE_SHA}"
 
           cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
+          node scripts/apply-android-adaptive-icon.mjs
 
           file "$LAUNCHER_ICON"
+          file "src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png"
           AFTER_SHA="$(sha256sum "$LAUNCHER_ICON" | awk '{print $1}')"
           echo "Post-icon sha256: ${AFTER_SHA}"
           if [ "$BEFORE_SHA" = "$AFTER_SHA" ]; then
@@ -222,8 +226,7 @@ jobs:
           fi
 
           while IFS= read -r -d '' bg_xml; do
-            echo "Updating adaptive icon background in $bg_xml"
-            sed -i 's/#FFFFFF/#F4E7D3/Ig' "$bg_xml"
+            echo "Verified adaptive icon background in $bg_xml"
             cat "$bg_xml"
           done < <(find src-tauri/gen/android/app/src/main/res -name 'ic_launcher_background.xml' -type f -print0)
 

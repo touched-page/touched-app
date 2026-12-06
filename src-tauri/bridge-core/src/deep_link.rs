@@ -1,5 +1,6 @@
 use url::{form_urlencoded, Url};
 
+use crate::app_oauth::validate_app_oauth_code;
 use crate::node_config::{is_same_node_origin, validate_node_origin};
 
 pub const MAX_DEEP_LINK_LEN: usize = 2048;
@@ -74,6 +75,7 @@ fn finalize_target(canonical_origin: &str, relative: &str) -> Result<String, Str
 /// - `touched://write` -> `<origin>/write`
 /// - `touched://notifications` -> `<origin>/notifications`
 /// - `touched://settings` -> `<origin>/settings`
+/// - `touched://auth/callback?code=<code>` -> `<origin>/auth/app-exchange?code=<code>`
 ///
 /// Rejects unknown hosts/paths, `..` traversal, backslashes, control characters,
 /// non-`touched://` schemes, fragments, userinfo, and oversized inputs (> 2048 chars).
@@ -260,6 +262,33 @@ pub fn resolve_deep_link_url(raw_link: &str, active_node_origin: &str) -> Result
             }
             finalize_target(&canonical_origin, "/settings")
         }
+        "auth" => {
+            if !matches!(seg1, Some(s) if s.eq_ignore_ascii_case("callback")) {
+                return Err("invalid_deep_link: invalid auth callback path".to_string());
+            }
+            let q_str = query_raw
+                .filter(|q| !q.is_empty())
+                .ok_or_else(|| "invalid_deep_link: missing auth callback query".to_string())?;
+            let mut code_param: Option<String> = None;
+            for (k, v) in form_urlencoded::parse(q_str.as_bytes()) {
+                if k != "code" {
+                    return Err(
+                        "invalid_deep_link: unexpected query param on auth callback".to_string(),
+                    );
+                }
+                if code_param.is_some() {
+                    return Err(
+                        "invalid_deep_link: duplicate code param on auth callback".to_string(),
+                    );
+                }
+                let validated = validate_app_oauth_code(&v)
+                    .map_err(|_| "invalid_deep_link: invalid oauth code".to_string())?;
+                code_param = Some(validated);
+            }
+            let code = code_param
+                .ok_or_else(|| "invalid_deep_link: missing oauth code".to_string())?;
+            finalize_target(&canonical_origin, &format!("/auth/app-exchange?code={code}"))
+        }
         _ => Err("invalid_deep_link: route not allowed".to_string()),
     }
 }
@@ -278,4 +307,73 @@ where
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_deep_link_url;
+
+    const VALID_CODE: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz012345_6789-ab";
+
+    #[test]
+    fn resolves_valid_oauth_callback_deep_link() {
+        assert_eq!(
+            resolve_deep_link_url(
+                &format!("touched://auth/callback?code={VALID_CODE}"),
+                "https://touched.page"
+            )
+            .unwrap(),
+            format!("https://touched.page/auth/app-exchange?code={VALID_CODE}")
+        );
+        assert_eq!(
+            resolve_deep_link_url(
+                &format!("TOUCHED://AUTH/CallBack?code={VALID_CODE}"),
+                "https://my-node.example:8443"
+            )
+            .unwrap(),
+            format!("https://my-node.example:8443/auth/app-exchange?code={VALID_CODE}")
+        );
+        assert_eq!(
+            resolve_deep_link_url(
+                &format!("touched://auth/callback/?code={VALID_CODE}"),
+                "http://127.0.0.1:4411"
+            )
+            .unwrap(),
+            format!("http://127.0.0.1:4411/auth/app-exchange?code={VALID_CODE}")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_oauth_callback_deep_links() {
+        let origin = "https://touched.page";
+        let too_short = "a".repeat(31);
+        let too_long = "a".repeat(129);
+        let bad_char = format!("{}!{}", "a".repeat(16), "b".repeat(16));
+        let bad_pct_slash = format!("{}%2F{}", "a".repeat(16), "b".repeat(16));
+
+        for bad in [
+            "touched://auth",
+            "touched://auth/",
+            "touched://auth/login",
+            "touched://auth/other?code=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "touched://auth/callback",
+            "touched://auth/callback?",
+            "touched://auth/callback?code=",
+            &format!("touched://auth/callback?code={too_short}"),
+            &format!("touched://auth/callback?code={too_long}"),
+            &format!("touched://auth/callback?code={bad_char}"),
+            &format!("touched://auth/callback?code={bad_pct_slash}"),
+            &format!("touched://auth/callback?code={VALID_CODE}&extra=1"),
+            &format!("touched://auth/callback?code={VALID_CODE}&code={VALID_CODE}"),
+            &format!("touched://auth/callback/extra?code={VALID_CODE}"),
+            &format!("touched://auth/../auth/callback?code={VALID_CODE}"),
+            &format!("touched://auth/callback?code={VALID_CODE}#frag"),
+            &format!("touched://auth/callback?code={VALID_CODE}\n"),
+        ] {
+            assert!(
+                resolve_deep_link_url(bad, origin).is_err(),
+                "expected auth deep link {bad:?} to be rejected"
+            );
+        }
+    }
 }

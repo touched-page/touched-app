@@ -107,6 +107,7 @@ test('patchMainActivity injects ACTION_SEND, Back navigation, and allowlisted to
   assert.ok(first.source.includes('resolveDeepLinkUrl('));
   assert.ok(first.source.includes('SAFE_WORK_ID_RE = Regex("^[A-Za-z0-9_-]{1,64}$")'));
   assert.ok(first.source.includes('SAFE_HANDLE_RE = Regex("^[A-Za-z0-9_-]{1,40}$")'));
+  assert.ok(first.source.includes('SAFE_OAUTH_CODE_RE = Regex("^[A-Za-z0-9_-]{32,128}$")'));
   assert.ok(first.source.includes('routeRaw.contains("..")'));
   assert.ok(first.source.includes("trimmed.contains('\\\\')"));
   assert.ok(first.source.includes('"works", "work" ->'));
@@ -115,6 +116,12 @@ test('patchMainActivity injects ACTION_SEND, Back navigation, and allowlisted to
   assert.ok(first.source.includes('"write" ->'));
   assert.ok(first.source.includes('"notifications" ->'));
   assert.ok(first.source.includes('"settings" ->'));
+  assert.ok(first.source.includes('"auth" ->'));
+  assert.ok(first.source.includes('!seg1.equals("callback", ignoreCase = true)'));
+  assert.ok(first.source.includes('names.size == 1 && names.contains("code")'));
+  assert.ok(first.source.includes('parsedQuery.getQueryParameters("code").size == 1'));
+  assert.ok(first.source.includes('SAFE_OAUTH_CODE_RE.matches(code)'));
+  assert.ok(first.source.includes('"$SHARE_ORIGIN/auth/app-exchange?code=$code"'));
   assert.ok(first.source.includes('Intent.EXTRA_TEXT'));
   assert.ok(first.source.includes('Intent.EXTRA_SUBJECT'));
   assert.ok(first.source.includes('private const val SHARE_ORIGIN = "https://touched.page"'));
