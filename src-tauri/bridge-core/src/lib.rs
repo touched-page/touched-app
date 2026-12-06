@@ -1,5 +1,6 @@
 use std::fmt;
 
+pub mod android_updater;
 pub mod app_oauth;
 pub mod deep_link;
 pub mod game_launch;
@@ -33,6 +34,8 @@ pub enum BridgeError {
     InvalidSteamPath(&'static str),
     InvalidLaunchRequest(&'static str),
     GameNotInstalled,
+    InvalidChecksum(&'static str),
+    ChecksumMismatch,
     IoFailed(String),
 }
 
@@ -57,6 +60,8 @@ impl fmt::Display for BridgeError {
             Self::InvalidSteamPath(msg) => write!(f, "invalid_steam_path: {msg}"),
             Self::InvalidLaunchRequest(msg) => write!(f, "invalid_launch_request: {msg}"),
             Self::GameNotInstalled => write!(f, "game_not_installed"),
+            Self::InvalidChecksum(msg) => write!(f, "invalid_checksum: {msg}"),
+            Self::ChecksumMismatch => write!(f, "checksum_mismatch"),
             Self::IoFailed(msg) => write!(f, "io_failed: {msg}"),
         }
     }

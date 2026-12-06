@@ -1,9 +1,34 @@
 #!/usr/bin/env node
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v3';
+export const ANDROID_SHARE_MARKER = '// touched-android-share-target:v4';
+
+export const TOUCHED_FILE_PATHS_XML = [
+  '<?xml version="1.0" encoding="utf-8"?>',
+  '<paths xmlns:android="http://schemas.android.com/apk/res/android">',
+  '    <external-path name="my_images" path="." />',
+  '    <cache-path name="my_cache_images" path="." />',
+  '    <cache-path name="updates" path="updates/" />',
+  '</paths>',
+  '',
+].join('\n');
+
+const REQUEST_INSTALL_PACKAGES_SNIPPET =
+  '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />';
+
+const FILE_PROVIDER_SNIPPET = [
+  '        <provider',
+  '            android:name="androidx.core.content.FileProvider"',
+  '            android:authorities="${applicationId}.fileprovider"',
+  '            android:exported="false"',
+  '            android:grantUriPermissions="true">',
+  '            <meta-data',
+  '                android:name="android.support.FILE_PROVIDER_PATHS"',
+  '                android:resource="@xml/touched_file_paths" />',
+  '        </provider>',
+].join('\n');
 
 const SEND_INTENT_FILTER_SNIPPET = [
   '            <intent-filter>',
@@ -92,6 +117,33 @@ export function patchAndroidManifest(xml) {
     updated = insertActivityFilter(updated, patchedOpenTag, DEEP_LINK_INTENT_FILTER_SNIPPET);
   }
 
+  if (!updated.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
+    const internetPermRe = /<uses-permission\b[^>]*android:name="android\.permission\.INTERNET"[^>]*\/>/;
+    const internetMatch = internetPermRe.exec(updated);
+    if (internetMatch) {
+      const insertAt = internetMatch.index + internetMatch[0].length;
+      updated = `${updated.slice(0, insertAt)}\n${REQUEST_INSTALL_PACKAGES_SNIPPET}${updated.slice(insertAt)}`;
+    } else {
+      const appIdx = updated.indexOf('<application');
+      if (appIdx === -1) {
+        throw new Error('Could not locate <application> element in AndroidManifest.xml');
+      }
+      updated = `${updated.slice(0, appIdx)}${REQUEST_INSTALL_PACKAGES_SNIPPET}\n    ${updated.slice(appIdx)}`;
+    }
+  }
+
+  const existingFileProviderRe =
+    /[ \t]*<provider\b[^>]*android:name="androidx\.core\.content\.FileProvider"[^>]*>[\s\S]*?<\/provider>/;
+  if (existingFileProviderRe.test(updated)) {
+    updated = updated.replace(existingFileProviderRe, () => FILE_PROVIDER_SNIPPET);
+  } else {
+    const appCloseRe = /([ \t]*)<\/application>/;
+    if (!appCloseRe.test(updated)) {
+      throw new Error('Could not locate closing </application> tag in AndroidManifest.xml');
+    }
+    updated = updated.replace(appCloseRe, (_match, indent) => `${FILE_PROVIDER_SNIPPET}\n${indent}</application>`);
+  }
+
   return { xml: updated, changed: updated !== xml };
 }
 
@@ -111,10 +163,14 @@ package ${packageName}
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
+import java.io.File
 
 class MainActivity : TauriActivity() {
   companion object {
@@ -181,6 +237,40 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     activeWebView = null
     super.onDestroy()
+  }
+
+  fun installCachedUpdateApk(): String {
+    val apkFile = File(File(cacheDir, "updates"), "touched-update.apk")
+    if (!apkFile.isFile || apkFile.length() <= 0L) {
+      return "apk_not_found"
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+      return try {
+        val settingsIntent = Intent(
+          Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+          Uri.parse("package:$packageName"),
+        ).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(settingsIntent)
+        "permission_required"
+      } catch (_: Exception) {
+        "permission_settings_failed"
+      }
+    }
+    return try {
+      val authority = "$packageName.fileprovider"
+      val contentUri = FileProvider.getUriForFile(this, authority, apkFile)
+      val installIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(contentUri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      startActivity(installIntent)
+      "installer_opened"
+    } catch (_: Exception) {
+      "install_intent_failed"
+    }
   }
 
   private fun captureShareIntent(incomingIntent: Intent?): Boolean {
@@ -418,11 +508,22 @@ export function configureAndroidShare({ projectRoot }) {
     writeFileSync(mainActivityPath, activityResult.source, 'utf8');
   }
 
+  const filePathsDir = join(androidMainDir, 'res', 'xml');
+  const filePathsPath = join(filePathsDir, 'touched_file_paths.xml');
+  mkdirSync(filePathsDir, { recursive: true });
+  const existingFilePaths = existsSync(filePathsPath) ? readFileSync(filePathsPath, 'utf8') : null;
+  const filePathsChanged = existingFilePaths !== TOUCHED_FILE_PATHS_XML;
+  if (filePathsChanged) {
+    writeFileSync(filePathsPath, TOUCHED_FILE_PATHS_XML, 'utf8');
+  }
+
   return {
     manifestPath,
     manifestChanged: manifestResult.changed,
     mainActivityPath,
     mainActivityChanged: activityResult.changed,
+    filePathsPath,
+    filePathsChanged,
   };
 }
 
@@ -434,6 +535,6 @@ if (isDirectCli) {
   const projectRoot = resolve(process.argv[2] || resolve(scriptDir, '..'));
   const result = configureAndroidShare({ projectRoot });
   console.log(
-    `[configure-android-share] manifest=${result.manifestChanged ? 'patched' : 'unchanged'} (${result.manifestPath}), mainActivity=${result.mainActivityChanged ? 'patched' : 'unchanged'} (${result.mainActivityPath})`,
+    `[configure-android-share] manifest=${result.manifestChanged ? 'patched' : 'unchanged'} (${result.manifestPath}), mainActivity=${result.mainActivityChanged ? 'patched' : 'unchanged'} (${result.mainActivityPath}), filePaths=${result.filePathsChanged ? 'written' : 'unchanged'} (${result.filePathsPath})`,
   );
 }

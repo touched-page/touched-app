@@ -21,6 +21,8 @@
     "allow-set-quick-add-shortcut",
     "allow-get-app-info",
     "allow-check-app-update",
+    "allow-install-desktop-update",
+    "allow-install-android-update",
     "allow-get-active-node",
     "allow-set-active-node",
     "allow-probe-node-health",

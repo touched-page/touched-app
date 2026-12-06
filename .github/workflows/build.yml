@@ -24,10 +24,11 @@ jobs:
       - name: Run bridge-core unit tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p touched-app-bridge
 
-      - name: Run Android helper script unit tests
+      - name: Run helper script unit tests
         run: |
           node --test scripts/configure-android-share.test.mjs
           node --test scripts/apply-android-adaptive-icon.test.mjs
+          node --test scripts/generate-release-manifests.test.mjs
 
   linux:
     needs: rust-tests
@@ -70,8 +71,22 @@ jobs:
       - name: Generate app icons
         run: cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
 
-      - name: Build Linux bundles (.deb and .AppImage)
-        run: cargo tauri build --bundles deb,appimage
+      - name: Build Linux bundles (.deb, .AppImage, and updater .sig)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            cargo tauri build --bundles deb,appimage
+            ls -lh src-tauri/target/release/bundle/appimage/*.AppImage.sig
+          else
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY not set — building unsigned Linux bundles."
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > "${RUNNER_TEMP}/no-updater.json"
+            cargo tauri build --bundles deb,appimage --config "${RUNNER_TEMP}/no-updater.json"
+          fi
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -80,6 +95,7 @@ jobs:
           path: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
           if-no-files-found: error
 
   windows:
@@ -105,8 +121,26 @@ jobs:
       - name: Generate app icons
         run: cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
 
-      - name: Build Windows installers (.msi and .exe)
-        run: cargo tauri build
+      - name: Build Windows installers (.msi, .exe, and updater .sig)
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            cargo tauri build
+            $sigs = Get-ChildItem -Path src-tauri/target/release/bundle -Recurse -Filter *.sig
+            if (-not $sigs) {
+              throw "Expected signed updater .sig artifacts on Windows build"
+            }
+            $sigs | Select-Object FullName, Length
+          } else {
+            Write-Host "::notice::TAURI_SIGNING_PRIVATE_KEY not set — building unsigned Windows bundles."
+            $cfgPath = Join-Path $env:RUNNER_TEMP "no-updater.json"
+            '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Path $cfgPath -Encoding utf8
+            cargo tauri build --config $cfgPath
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -114,7 +148,9 @@ jobs:
           name: touched-windows
           path: |
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.msi.sig
             src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
 
   macos:
@@ -142,8 +178,23 @@ jobs:
       - name: Generate app icons
         run: cargo tauri icon --ios-color "#F4E7D3" src-tauri/icons/icon.png
 
-      - name: Build macOS universal bundle (.dmg and .app)
-        run: cargo tauri build --target universal-apple-darwin
+      - name: Build macOS universal bundle (.dmg, .app, and updater .app.tar.gz + .sig)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            cargo tauri build --target universal-apple-darwin
+            ls -lh src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz \
+                   src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+          else
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY not set — building unsigned macOS bundles."
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > "${RUNNER_TEMP}/no-updater.json"
+            cargo tauri build --target universal-apple-darwin --config "${RUNNER_TEMP}/no-updater.json"
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -152,6 +203,8 @@ jobs:
           path: |
             src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
             src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
 
   android:
@@ -424,6 +477,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download Linux artifact
         uses: actions/download-artifact@v4
         with:
@@ -467,17 +523,28 @@ jobs:
           find release-artifacts -type f \( \
             -name '*.deb' -o \
             -name '*.AppImage' -o \
+            -name '*.AppImage.sig' -o \
             -name '*.msi' -o \
+            -name '*.msi.sig' -o \
             -name '*.exe' -o \
+            -name '*.exe.sig' -o \
             -name '*.dmg' -o \
+            -name '*.app.tar.gz' -o \
+            -name '*.app.tar.gz.sig' -o \
             -name '*.apk' -o \
             -name '*.ipa' \
           \) -exec cp -f {} "$STAGING_DIR/" \;
 
           while IFS= read -r -d '' app_dir; do
             app_base="$(basename "$app_dir")"
-            tar -czf "${STAGING_DIR}/${app_base}.tar.gz" -C "$(dirname "$app_dir")" "$app_base"
+            if [ ! -f "${STAGING_DIR}/${app_base}.tar.gz" ]; then
+              tar -czf "${STAGING_DIR}/${app_base}.tar.gz" -C "$(dirname "$app_dir")" "$app_base"
+            fi
           done < <(find release-artifacts -type d -name '*.app' -print0)
+
+          node scripts/generate-release-manifests.mjs \
+            --dir "$STAGING_DIR" \
+            --version "${GITHUB_REF_NAME}"
 
           ls -lh "$STAGING_DIR"
           shopt -s nullglob

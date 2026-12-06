@@ -12,6 +12,10 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_fs::{FsExt, OpenOptions};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauri_plugin_opener::OpenerExt;
+#[cfg(desktop)]
+use tauri_plugin_updater::UpdaterExt;
+#[cfg(target_os = "android")]
+use touched_app_bridge::android_updater::download_and_verify_android_apk;
 #[cfg(target_os = "ios")]
 use touched_app_bridge::poster_save::create_unique_scratch_poster_file;
 #[cfg(not(target_os = "ios"))]
@@ -156,7 +160,12 @@ fn build_bridge_init_script(nonce: &str) -> String {
         ""
     };
     let desktop_allowed_cmds = if cfg!(desktop) {
-        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    scan_local_game_libraries: true,\n    pick_steam_library_folder: true,\n    get_installed_game_keys: true,\n    launch_local_game: true,\n    window_start_dragging: true,\n    window_minimize: true,\n    window_toggle_maximize: true,\n    window_is_maximized: true,\n    window_close: true,\n"
+        "    get_minimize_to_tray: true,\n    set_minimize_to_tray: true,\n    get_quick_add_shortcut: true,\n    set_quick_add_shortcut: true,\n    scan_local_steam_library: true,\n    scan_local_game_libraries: true,\n    pick_steam_library_folder: true,\n    get_installed_game_keys: true,\n    launch_local_game: true,\n    install_desktop_update: true,\n    window_start_dragging: true,\n    window_minimize: true,\n    window_toggle_maximize: true,\n    window_is_maximized: true,\n    window_close: true,\n"
+    } else {
+        ""
+    };
+    let android_allowed_cmds = if cfg!(target_os = "android") {
+        "    install_android_update: true,\n"
     } else {
         ""
     };
@@ -195,6 +204,9 @@ fn build_bridge_init_script(nonce: &str) -> String {
           launchId: String(launchId || ''),
         });
       },
+      installDesktopUpdate: function () {
+        return bridgeInvoke('install_desktop_update', {});
+      },
       windowStartDragging: function () {
         return bridgeInvoke('window_start_dragging', {});
       },
@@ -209,6 +221,17 @@ fn build_bridge_init_script(nonce: &str) -> String {
       },
       windowClose: function () {
         return bridgeInvoke('window_close', {});
+      },
+"#
+    } else {
+        ""
+    };
+    let android_bridge_methods = if cfg!(target_os = "android") {
+        r#"      installAndroidUpdate: function (apkUrl, expectedSha256) {
+        return bridgeInvoke('install_android_update', {
+          apkUrl: String(apkUrl || ''),
+          expectedSha256: String(expectedSha256 || ''),
+        });
       },
 "#
     } else {
@@ -340,7 +363,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     get_app_info: true,
     check_app_update: true,
     start_app_oauth: true,
-{desktop_allowed_cmds}  }});
+{desktop_allowed_cmds}{android_allowed_cmds}  }});
 
   function bridgeInvoke(cmd, payload) {{
     if (window.top !== window.self || window.parent !== window.self) {{
@@ -457,7 +480,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
           inviteCode: inviteCode == null || String(inviteCode).trim() === '' ? null : String(inviteCode),
         }});
       }},
-{desktop_bridge_methods}    }}),
+{desktop_bridge_methods}{android_bridge_methods}    }}),
     enumerable: false,
     configurable: false,
     writable: false,
@@ -992,6 +1015,125 @@ async fn check_app_update<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+async fn install_desktop_update<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+) -> Result<String, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(desktop)]
+    {
+        let updater = app
+            .updater()
+            .map_err(|err| format!("updater_unavailable: {err}"))?;
+        let update = updater
+            .check()
+            .await
+            .map_err(|err| format!("updater_check_failed: {err}"))?;
+        let Some(update) = update else {
+            return Err("no_update_available".to_string());
+        };
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|err| format!("updater_install_failed: {err}"))?;
+        app.state::<AppPrefsState>().mark_quitting();
+        app.restart()
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("desktop_only".to_string())
+    }
+}
+
+#[cfg(target_os = "android")]
+fn trigger_android_apk_install_via_jni<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+) -> Result<tokio::sync::oneshot::Receiver<Result<String, String>>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
+    let tx_cell = std::sync::Mutex::new(Some(tx));
+    webview
+        .with_webview(move |platform_webview| {
+            platform_webview.jni_handle().exec(move |env, activity, _webview| {
+                let outcome = (|| -> Result<String, String> {
+                    if activity.is_null() {
+                        return Err("android_activity_unavailable".to_string());
+                    }
+                    let call_res = env.call_method(
+                        activity,
+                        "installCachedUpdateApk",
+                        "()Ljava/lang/String;",
+                        &[],
+                    );
+                    let val = match call_res {
+                        Ok(v) => v,
+                        Err(err) => {
+                            let _ = env.exception_clear();
+                            return Err(format!("android_jni_call_failed: {err}"));
+                        }
+                    };
+                    let obj = val
+                        .l()
+                        .map_err(|err| format!("android_jni_return_type_failed: {err}"))?;
+                    if obj.is_null() {
+                        return Err("android_install_null_result".to_string());
+                    }
+                    let jstr = jni::objects::JString::from(obj);
+                    let rust_str: String = env
+                        .get_string(&jstr)
+                        .map_err(|err| format!("android_jni_string_failed: {err}"))?
+                        .into();
+                    Ok(rust_str)
+                })();
+                if let Some(sender) = tx_cell.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = sender.send(outcome);
+                }
+            });
+        })
+        .map_err(|err| format!("android_webview_dispatch_failed: {err}"))?;
+    Ok(rx)
+}
+
+#[tauri::command]
+async fn install_android_update<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+    nonce_state: tauri::State<'_, BridgeNonceState>,
+    bridge_nonce: String,
+    apk_url: String,
+    expected_sha256: String,
+) -> Result<String, String> {
+    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    #[cfg(target_os = "android")]
+    {
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|err| format!("cache_dir_unavailable: {err}"))?;
+        let dest_path = cache_dir.join("updates").join("touched-update.apk");
+        download_and_verify_android_apk(&apk_url, &expected_sha256, &dest_path)
+            .await
+            .map_err(|err| err.to_string())?;
+
+        let rx = trigger_android_apk_install_via_jni(&webview)?;
+        let status = rx
+            .await
+            .map_err(|_| "android_install_dispatch_dropped".to_string())??;
+        match status.as_str() {
+            "installer_opened" | "permission_required" => Ok(status),
+            _ => Err(status),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, apk_url, expected_sha256);
+        Err("android_only".to_string())
+    }
+}
+
+#[tauri::command]
 async fn start_app_oauth<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     webview: tauri::Webview<R>,
@@ -1350,13 +1492,15 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(raw_link) = extract_first_deep_link_arg(argv.iter().skip(1)) {
-                navigate_to_deep_link(app, raw_link);
-            } else {
-                let _ = tray::restore_main_window(app);
-            }
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                if let Some(raw_link) = extract_first_deep_link_arg(argv.iter().skip(1)) {
+                    navigate_to_deep_link(app, raw_link);
+                } else {
+                    let _ = tray::restore_main_window(app);
+                }
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     let app = builder
@@ -1545,6 +1689,8 @@ pub fn run() {
             launch_local_game,
             get_app_info,
             check_app_update,
+            install_desktop_update,
+            install_android_update,
             get_active_node,
             set_active_node,
             probe_node_health,

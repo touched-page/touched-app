@@ -15,6 +15,8 @@ fn main() {
                 "set_quick_add_shortcut",
                 "get_app_info",
                 "check_app_update",
+                "install_desktop_update",
+                "install_android_update",
                 "get_active_node",
                 "set_active_node",
                 "probe_node_health",

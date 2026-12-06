@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   ANDROID_SHARE_MARKER,
+  TOUCHED_FILE_PATHS_XML,
   configureAndroidShare,
   patchAndroidManifest,
   patchMainActivity,
@@ -55,10 +56,38 @@ test('patchAndroidManifest enforces singleTask and injects ACTION_SEND + touched
   assert.match(first.xml, /<action android:name="android\.intent\.action\.VIEW" \/>/);
   assert.match(first.xml, /<category android:name="android\.intent\.category\.BROWSABLE" \/>/);
   assert.match(first.xml, /<data android:scheme="touched" \/>/);
+  assert.match(first.xml, /<uses-permission android:name="android\.permission\.REQUEST_INSTALL_PACKAGES" \/>/);
+  assert.match(first.xml, /android:name="androidx\.core\.content\.FileProvider"/);
+  assert.match(first.xml, /android:authorities="\$\{applicationId\}\.fileprovider"/);
+  assert.match(first.xml, /android:exported="false"/);
+  assert.match(first.xml, /android:grantUriPermissions="true"/);
+  assert.match(first.xml, /android:resource="@xml\/touched_file_paths"/);
+  assert.equal((first.xml.match(/androidx\.core\.content\.FileProvider/g) || []).length, 1);
 
   const second = patchAndroidManifest(first.xml);
   assert.equal(second.changed, false);
   assert.equal(second.xml, first.xml);
+
+  // Replaces Tauri's default FileProvider (@xml/file_paths) without creating a duplicate <provider>
+  const withDefaultProvider = SAMPLE_TAURI_MANIFEST.replace(
+    '    </application>',
+    `        <provider
+          android:name="androidx.core.content.FileProvider"
+          android:authorities="\${applicationId}.fileprovider"
+          android:exported="false"
+          android:grantUriPermissions="true">
+          <meta-data
+            android:name="android.support.FILE_PROVIDER_PATHS"
+            android:resource="@xml/file_paths" />
+        </provider>
+    </application>`,
+  );
+  const replaced = patchAndroidManifest(withDefaultProvider);
+  assert.equal(replaced.changed, true);
+  assert.equal((replaced.xml.match(/androidx\.core\.content\.FileProvider/g) || []).length, 1);
+  assert.match(replaced.xml, /android:resource="@xml\/touched_file_paths"/);
+  assert.doesNotMatch(replaced.xml, /android:resource="@xml\/file_paths"/);
+  assert.equal(patchAndroidManifest(replaced.xml).changed, false);
 
   // Upgrades a legacy manifest that already has ACTION_SEND but lacks touched:// ACTION_VIEW
   const sendOnlyManifest = first.xml.replace(
@@ -128,19 +157,35 @@ test('patchMainActivity injects ACTION_SEND, Back navigation, and allowlisted to
   assert.ok(first.source.includes('appendQueryParameter("title", title)'));
   assert.ok(first.source.includes('appendQueryParameter("text", text)'));
   assert.ok(first.source.includes('MAX_TEXT_CHARS = 2048'));
+  assert.ok(first.source.includes('import androidx.core.content.FileProvider'));
+  assert.ok(first.source.includes('import android.provider.Settings'));
+  assert.ok(first.source.includes('fun installCachedUpdateApk(): String'));
+  assert.ok(first.source.includes('File(File(cacheDir, "updates"), "touched-update.apk")'));
+  assert.ok(first.source.includes('packageManager.canRequestPackageInstalls()'));
+  assert.ok(first.source.includes('Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES'));
+  assert.ok(first.source.includes('Uri.parse("package:$packageName")'));
+  assert.ok(first.source.includes('val authority = "$packageName.fileprovider"'));
+  assert.ok(first.source.includes('FileProvider.getUriForFile(this, authority, apkFile)'));
+  assert.ok(first.source.includes('"application/vnd.android.package-archive"'));
+  assert.ok(first.source.includes('Intent.FLAG_GRANT_READ_URI_PERMISSION'));
 
   const second = patchMainActivity(first.source);
   assert.equal(second.changed, false);
   assert.equal(second.source, first.source);
 
-  // Upgrades legacy v1 and v2 patched MainActivity cleanly to v3
-  for (const legacyMarker of ['// touched-android-share-target:v1', '// touched-android-share-target:v2']) {
+  // Upgrades legacy v1, v2, and v3 patched MainActivity cleanly to v4
+  for (const legacyMarker of [
+    '// touched-android-share-target:v1',
+    '// touched-android-share-target:v2',
+    '// touched-android-share-target:v3',
+  ]) {
     const legacy = first.source.replace(ANDROID_SHARE_MARKER, legacyMarker);
     const upgraded = patchMainActivity(legacy);
     assert.equal(upgraded.changed, true);
     assert.ok(upgraded.source.includes(ANDROID_SHARE_MARKER));
     assert.ok(upgraded.source.includes('OnBackPressedCallback'));
     assert.ok(upgraded.source.includes('Intent.ACTION_VIEW'));
+    assert.ok(upgraded.source.includes('installCachedUpdateApk'));
   }
 });
 
@@ -156,15 +201,22 @@ test('configureAndroidShare patches generated Android tree and is idempotent', (
     const r1 = configureAndroidShare({ projectRoot: tmpRoot });
     assert.equal(r1.manifestChanged, true);
     assert.equal(r1.mainActivityChanged, true);
+    assert.equal(r1.filePathsChanged, true);
     const manifestAfter = readFileSync(r1.manifestPath, 'utf8');
     assert.ok(manifestAfter.includes('android.intent.action.SEND'));
     assert.ok(manifestAfter.includes('android.intent.action.VIEW'));
     assert.ok(manifestAfter.includes('android:scheme="touched"'));
+    assert.ok(manifestAfter.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
+    assert.ok(manifestAfter.includes('android:resource="@xml/touched_file_paths"'));
     assert.ok(readFileSync(r1.mainActivityPath, 'utf8').includes(ANDROID_SHARE_MARKER));
+    const filePathsXml = readFileSync(r1.filePathsPath, 'utf8');
+    assert.equal(filePathsXml, TOUCHED_FILE_PATHS_XML);
+    assert.ok(filePathsXml.includes('<cache-path name="updates" path="updates/" />'));
 
     const r2 = configureAndroidShare({ projectRoot: tmpRoot });
     assert.equal(r2.manifestChanged, false);
     assert.equal(r2.mainActivityChanged, false);
+    assert.equal(r2.filePathsChanged, false);
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }

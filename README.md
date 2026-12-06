@@ -20,14 +20,14 @@ English | [简体中文](./README.zh-CN.md) | [Main Site](https://touched.page) 
 - **Offline read-only library & posts**: Automatically saves a sanitized local read-only copy of your library and posts while online so you can search, filter by tier, and read posts offline.
 - **Desktop system tray & shortcuts**: Keep `touched` running in the system tray on close, bring up Search & Add from anywhere with `Alt+Shift+K`, and use `Ctrl/⌘+K` (search) and `Ctrl/⌘+,` (Settings) inside the app. Toggle tray and global shortcut settings anytime in Settings.
 - **Local multi-store game scanner & 1-click launch (Desktop)**: Read-only scan installed Steam, GOG, and Epic (including Heroic / Legendary) games directly from Add Work, filter by store, see what is missing from your library, and add games individually or in a paced batch. Installed games also display a Play button on your Library and Work pages to launch through their native store client.
-- **Cross-platform `touched://` deep links & update check**: Open works, profiles, search, share, write, notifications, or Settings via `touched://` links, and check for new releases manually in Settings without startup popups.
+- **Cross-platform `touched://` deep links & in-app updates**: Open works, profiles, search, share, write, notifications, or Settings via `touched://` links, and check for new releases manually in Settings without startup popups—Desktop verifies signatures and restarts in place, Android verifies the APK SHA-256 checksum and opens the system installer, and iOS offers a one-tap AltStore / SideStore source URL.
 - **Android share target & back navigation**: Share work links from other Android apps directly into `touched`, and step back through in-app pages naturally with the Android back gesture.
 - **Complete local Poster PNG export**: Fetch cover images directly on your device and save full PNG posters through the system file picker—no server image proxy needed.
 - **Native OS notifications**: Get system notifications for new comments, replies, and followers while the app is open or running in the background. Toggle anytime in Settings.
 
 ## iOS Sideloading Note
 
-The iOS build is provided as an unsigned `.ipa` package (not distributed via the App Store). You can sideload it onto your own device using:
+The iOS build is provided as an unsigned `.ipa` package (not distributed via the App Store). You can sideload it onto your own device and track updates via the release `altstore-source.json` feed using:
 
 - [AltStore](https://altstore.io/)
 - [SideStore](https://sidestore.io/)
