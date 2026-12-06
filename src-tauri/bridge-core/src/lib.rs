@@ -195,10 +195,12 @@ mod tests {
             );
         }
 
-        // Disallow touched.page and its proxy endpoints as bridge destinations
+        // Disallow touched.page and its subdomains/proxy endpoints as bridge destinations
         for disallowed in [
             "https://touched.page/api/proxy/image?url=https%3A%2F%2F127.0.0.1%2Fa.png",
             "https://touched.page/favicon-32.png",
+            "https://dev.touched.page/api/proxy/image?url=https%3A%2F%2F127.0.0.1%2Fa.png",
+            "https://dev.touched.page/favicon-32.png",
             "https://img.touched.page/cover.png",
         ] {
             assert!(
@@ -264,18 +266,58 @@ mod tests {
 
     #[test]
     fn validates_trusted_touched_origin_strictly() {
+        use crate::ssrf::trusted_touched_origin;
+
         assert!(is_trusted_touched_origin("https://touched.page"));
         assert!(is_trusted_touched_origin("https://touched.page/@lin/poster"));
         assert!(is_trusted_touched_origin("https://touched.page:443/settings"));
+        assert_eq!(
+            trusted_touched_origin("https://touched.page/@lin/poster"),
+            Some("https://touched.page")
+        );
 
-        assert!(!is_trusted_touched_origin("http://touched.page"));
-        assert!(!is_trusted_touched_origin("https://touched.page:8443/"));
-        assert!(!is_trusted_touched_origin("https://touched.page.evil.com/"));
-        assert!(!is_trusted_touched_origin("https://sub.touched.page/"));
-        assert!(!is_trusted_touched_origin("https://touched.page@evil.com/"));
-        assert!(!is_trusted_touched_origin("tauri://localhost"));
-        assert!(!is_trusted_touched_origin("http://tauri.localhost"));
-        assert!(!is_trusted_touched_origin("https://evil.example"));
+        assert!(is_trusted_touched_origin("https://dev.touched.page"));
+        assert!(is_trusted_touched_origin("https://dev.touched.page/@lin/poster"));
+        assert!(is_trusted_touched_origin("https://dev.touched.page:443/settings"));
+        assert!(is_trusted_touched_origin("https://DEV.TOUCHED.PAGE/works/search"));
+        assert_eq!(
+            trusted_touched_origin("https://dev.touched.page/login"),
+            Some("https://dev.touched.page")
+        );
+
+        for untrusted in [
+            "http://touched.page",
+            "http://dev.touched.page",
+            "http://dev.touched.page/@lin/poster",
+            "https://touched.page:8443/",
+            "https://dev.touched.page:8443/",
+            "https://touched.page.evil.com/",
+            "https://dev.touched.page.evil.com/",
+            "https://evil.touched.page/",
+            "https://sub.touched.page/",
+            "https://staging.touched.page/",
+            "https://a.dev.touched.page/",
+            "https://touched.page@evil.com/",
+            "https://dev.touched.page@evil.com/",
+            "https://user:pass@dev.touched.page/",
+            "https://touched.page./",
+            "https://dev.touched.page./",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://evil.example",
+            "https://attacker.example",
+            "https://my-selfhosted-node.example/",
+        ] {
+            assert!(
+                !is_trusted_touched_origin(untrusted),
+                "expected origin {untrusted:?} to be rejected"
+            );
+            assert_eq!(
+                trusted_touched_origin(untrusted),
+                None,
+                "expected trusted_touched_origin({untrusted:?}) to be None"
+            );
+        }
     }
 
     #[test]
@@ -619,6 +661,48 @@ mod tests {
             Err(BridgeError::InvalidNotificationPayload("url_too_long"))
         );
 
+        // Relative paths resolve against caller's active trusted origin (prod or dev)
+        use crate::notification::{
+            validate_notification_payload_for_origin, validate_notification_url_for_origin,
+        };
+        assert_eq!(
+            validate_notification_url_for_origin("/notifications", "https://dev.touched.page")
+                .unwrap(),
+            "https://dev.touched.page/notifications"
+        );
+        assert_eq!(
+            validate_notification_url_for_origin(
+                "https://dev.touched.page/@lin?tab=blog",
+                "https://dev.touched.page"
+            )
+            .unwrap(),
+            "https://dev.touched.page/@lin?tab=blog"
+        );
+        let dev_notif = validate_notification_payload_for_origin(
+            "touched.page",
+            "Dev comment",
+            Some("/articles/dev-1"),
+            None,
+            "https://dev.touched.page",
+        )
+        .unwrap();
+        assert_eq!(
+            dev_notif.url.as_deref(),
+            Some("https://dev.touched.page/articles/dev-1")
+        );
+        assert!(
+            validate_notification_url_for_origin("/notifications", "https://evil.touched.page")
+                .is_err()
+        );
+        assert!(
+            validate_notification_url_for_origin("http://dev.touched.page/notifications", "https://dev.touched.page")
+                .is_err()
+        );
+        assert!(
+            validate_notification_url_for_origin("https://dev.touched.page:8443/notifications", "https://dev.touched.page")
+                .is_err()
+        );
+
         // Blank optional URL resolves cleanly to None
         let no_url = validate_notification_payload("touched.page", "New follower", Some("   "), None)
             .unwrap();
@@ -869,6 +953,14 @@ mod tests {
             "https://touched.page"
         );
         assert_eq!(
+            validate_node_origin("https://dev.touched.page").unwrap(),
+            "https://dev.touched.page"
+        );
+        assert_eq!(
+            validate_node_origin("  HTTPS://DEV.TOUCHED.PAGE/  ").unwrap(),
+            "https://dev.touched.page"
+        );
+        assert_eq!(
             validate_node_origin("  HTTPS://My-Node.Example.COM/  ").unwrap(),
             "https://my-node.example.com"
         );
@@ -899,11 +991,13 @@ mod tests {
             "http://example.com",
             "http://example.com:4411",
             "http://touched.page",
+            "http://dev.touched.page",
             "http://192.168.1.25:4411",
             "http://127.0.0.1",
             "http://localhost",
             "http://127.0.0.1:0",
             "https://touched.page:8443",
+            "https://dev.touched.page:8443",
             "https://node.example.com/path",
             "https://node.example.com/?a=1",
             "https://node.example.com/#frag",
@@ -928,6 +1022,51 @@ mod tests {
         assert!(!is_local_tauri_origin("https://touched.page/"));
         assert!(!is_local_tauri_origin("tauri://evil.example/index.html"));
         assert!(!is_local_tauri_origin("http://tauri.localhost:8080/index.html"));
+
+        // Dynamic navigation for https://dev.touched.page trusted staging node
+        let dev_node = "https://dev.touched.page";
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://dev.touched.page/settings").unwrap(),
+                dev_node
+            ),
+            NavigationDecision::InApp
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://touched.page/@lin").unwrap(),
+                dev_node
+            ),
+            NavigationDecision::ExternalBrowser
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://dev.touched.page:8443/settings").unwrap(),
+                dev_node
+            ),
+            NavigationDecision::Block
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("http://dev.touched.page/settings").unwrap(),
+                dev_node
+            ),
+            NavigationDecision::Block
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://user:pass@dev.touched.page/settings").unwrap(),
+                dev_node
+            ),
+            NavigationDecision::Block
+        );
+        assert_eq!(
+            classify_webview_navigation_for_origin(
+                &url::Url::parse("https://touched.page:8443/settings").unwrap(),
+                dev_node
+            ),
+            NavigationDecision::Block
+        );
 
         // Dynamic navigation for custom https self-hosted node
         let custom_https = "https://my-node.example:8443";

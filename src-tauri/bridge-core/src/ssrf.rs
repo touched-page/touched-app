@@ -177,24 +177,39 @@ pub fn is_allowed_webview_navigation(url: &Url) -> bool {
     )
 }
 
-pub fn is_trusted_touched_origin(raw_url: &str) -> bool {
+pub const TRUSTED_TOUCHED_ORIGINS: &[&str] = &[
+    "https://touched.page",
+    "https://dev.touched.page",
+];
+
+pub fn is_trusted_touched_hostname(host: &str) -> bool {
+    let clean = host.trim().trim_end_matches('.');
+    clean.eq_ignore_ascii_case("touched.page") || clean.eq_ignore_ascii_case("dev.touched.page")
+}
+
+pub fn trusted_touched_origin(raw_url: &str) -> Option<&'static str> {
     let trimmed = raw_url.trim();
-    let Ok(parsed) = Url::parse(trimmed) else {
-        return false;
-    };
+    let parsed = Url::parse(trimmed).ok()?;
     if parsed.scheme() != "https" {
-        return false;
+        return None;
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
+        return None;
     }
     if parsed.port().is_some() {
-        return false;
+        return None;
     }
-    matches!(
-        parsed.host_str(),
-        Some(host) if host.eq_ignore_ascii_case("touched.page")
-    )
+    match parsed.host_str() {
+        Some(host) if host.eq_ignore_ascii_case("touched.page") => Some(TRUSTED_TOUCHED_ORIGINS[0]),
+        Some(host) if host.eq_ignore_ascii_case("dev.touched.page") => {
+            Some(TRUSTED_TOUCHED_ORIGINS[1])
+        }
+        _ => None,
+    }
+}
+
+pub fn is_trusted_touched_origin(raw_url: &str) -> bool {
+    trusted_touched_origin(raw_url).is_some()
 }
 
 pub fn is_disallowed_bridge_host(host: &str) -> bool {

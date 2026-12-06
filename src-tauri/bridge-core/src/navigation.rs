@@ -7,7 +7,7 @@ use crate::{
     node_config::{
         is_same_node_host_only, is_same_node_origin, validate_node_origin, DEFAULT_NODE_ORIGIN,
     },
-    ssrf::validate_https_public_url,
+    ssrf::{is_trusted_touched_hostname, is_trusted_touched_origin, validate_https_public_url},
     BridgeError,
 };
 
@@ -198,14 +198,14 @@ pub fn classify_webview_navigation_for_origin(
             if is_same_node_origin(url, &canonical_active) {
                 return NavigationDecision::InApp;
             }
-            // Reject non-standard ports or credentials targeting active node or touched.page.
+            // Reject non-standard ports or credentials targeting active node or trusted touched.page origins.
             if is_same_node_host_only(url, &canonical_active)
                 || url
                     .host_str()
-                    .map(|h| h.trim_end_matches('.').eq_ignore_ascii_case("touched.page"))
+                    .map(is_trusted_touched_hostname)
                     .unwrap_or(false)
             {
-                if is_same_node_origin(url, TOUCHED_ORIGIN) {
+                if is_trusted_touched_origin(url.as_str()) {
                     return NavigationDecision::ExternalBrowser;
                 }
                 return NavigationDecision::Block;

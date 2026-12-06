@@ -6,7 +6,7 @@ use tokio::sync::oneshot;
 use url::{form_urlencoded, Url};
 
 use crate::node_config::{is_same_node_origin, validate_node_origin};
-use crate::ssrf::is_trusted_touched_origin;
+use crate::ssrf::trusted_touched_origin;
 use crate::BridgeError;
 
 pub const LOOPBACK_OAUTH_TIMEOUT_SECS: u64 = 120;
@@ -56,6 +56,11 @@ pub fn validate_app_oauth_code(raw: &str) -> Result<String, BridgeError> {
     Ok(raw.to_string())
 }
 
+pub fn resolve_trusted_oauth_origin(webview_url: &str) -> Result<&'static str, BridgeError> {
+    trusted_touched_origin(webview_url)
+        .ok_or(BridgeError::InvalidNavigation("untrusted oauth origin"))
+}
+
 pub fn sanitize_oauth_return_to(raw: Option<&str>) -> Result<Option<String>, BridgeError> {
     let Some(raw_str) = raw else {
         return Ok(None);
@@ -79,7 +84,7 @@ pub fn sanitize_oauth_return_to(raw: Option<&str>) -> Result<Option<String>, Bri
     let joined = base
         .join(trimmed)
         .map_err(|_| BridgeError::InvalidNavigation("invalid returnTo"))?;
-    if !is_trusted_touched_origin(joined.as_str()) {
+    if !is_same_node_origin(&joined, "https://touched.page") {
         return Err(BridgeError::InvalidNavigation("invalid returnTo"));
     }
     Ok(Some(trimmed.to_string()))
@@ -554,6 +559,46 @@ mod tests {
         assert!(build_app_oauth_start_url("https://touched.page", "evil", None, None, Some(49152)).is_err());
         assert!(build_app_oauth_start_url("http://evil.example", "github", None, None, Some(49152)).is_err());
         assert!(build_app_oauth_start_url("https://touched.page", "github", Some("//evil.com"), None, None).is_err());
+
+        let dev_origin = resolve_trusted_oauth_origin("https://dev.touched.page/login").unwrap();
+        assert_eq!(dev_origin, "https://dev.touched.page");
+        assert_eq!(
+            resolve_trusted_oauth_origin("https://touched.page/login").unwrap(),
+            "https://touched.page"
+        );
+        for untrusted in [
+            "http://dev.touched.page/login",
+            "https://dev.touched.page:8443/login",
+            "https://evil.touched.page/login",
+            "https://dev.touched.page.evil.com/login",
+            "https://attacker.example/login",
+            "https://my-node.example/login",
+        ] {
+            assert!(
+                resolve_trusted_oauth_origin(untrusted).is_err(),
+                "expected untrusted oauth origin {untrusted:?} to be rejected"
+            );
+        }
+
+        let dev_start = build_app_oauth_start_url(
+            dev_origin,
+            "linuxdo",
+            Some("/settings"),
+            None,
+            Some(51234),
+        )
+        .unwrap();
+        assert_eq!(
+            dev_start,
+            "https://dev.touched.page/auth/linuxdo?app_login=1&app_port=51234&returnTo=%2Fsettings"
+        );
+        let dev_exchange = build_app_oauth_exchange_url(dev_origin, SAMPLE_CODE).unwrap();
+        assert_eq!(
+            dev_exchange,
+            format!("https://dev.touched.page/auth/app-exchange?code={SAMPLE_CODE}")
+        );
+        assert!(build_app_oauth_start_url("https://dev.touched.page:8443", "github", None, None, Some(49152)).is_err());
+        assert!(build_app_oauth_exchange_url("http://dev.touched.page", SAMPLE_CODE).is_err());
 
         let exchange = build_app_oauth_exchange_url("https://touched.page/", SAMPLE_CODE).unwrap();
         assert_eq!(

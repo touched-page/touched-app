@@ -2440,7 +2440,7 @@
           var host = String(parsed.hostname || '').replace(/\.+$/, '').toLowerCase();
           if (!host) return null;
           if (parsed.protocol === 'https:') {
-            if (host === 'touched.page' && parsed.port) return null;
+            if ((host === 'touched.page' || host === 'dev.touched.page') && parsed.port) return null;
             if (parsed.port === '0') return null;
             var hostFmt = host.indexOf(':') !== -1 && host.charAt(0) !== '[' ? '[' + host + ']' : host;
             return parsed.port ? 'https://' + hostFmt + ':' + parsed.port : 'https://' + hostFmt;

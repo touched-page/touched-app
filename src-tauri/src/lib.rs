@@ -41,23 +41,25 @@ use touched_app_bridge::steam_scanner::scan_local_steam_library as scan_local_st
 #[cfg(any(desktop, target_os = "ios"))]
 use touched_app_bridge::deep_link::resolve_deep_link_url;
 use touched_app_bridge::{
-    app_oauth::build_app_oauth_start_url,
+    app_oauth::{build_app_oauth_start_url, resolve_trusted_oauth_origin},
     game_launch::InstalledGameKey,
     game_scanners::LocalGamesScanResult,
     generate_bridge_nonce,
     image_bridge::fetch_image_data_url as fetch_image_data_url_core,
     navigation::{
         classify_webview_navigation_for_origin, current_window_chrome, parse_native_theme,
-        validate_external_browser_url, NavigationDecision,
+        validate_external_browser_url, NavigationDecision, TOUCHED_ORIGIN,
     },
     node_config::{
         is_local_tauri_origin, probe_node_health as probe_node_health_core, validate_node_origin,
         NodeHealthResult,
     },
-    notification::{validate_notification_payload, validate_notification_url},
+    notification::{
+        validate_notification_payload_for_origin, validate_notification_url_for_origin,
+    },
     offline_snapshot::{OfflineSnapshotMeta, OfflineSnapshotV1},
     poster_save::{decode_and_validate_poster_png, sanitize_poster_filename},
-    ssrf::is_trusted_touched_origin,
+    ssrf::{is_trusted_touched_origin, trusted_touched_origin, TRUSTED_TOUCHED_ORIGINS},
     steam_scanner::SteamScanResult,
     text_bridge::{fetch_public_text as fetch_public_text_core, PublicTextOptions},
     update_check::{check_app_update as check_app_update_core, AppInfo, UpdateCheckResult},
@@ -78,19 +80,24 @@ struct PublicTextPayload {
     body: String,
 }
 
+fn verify_trusted_bridge_origin<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    nonce_state: &BridgeNonceState,
+    bridge_nonce: &str,
+) -> Result<&'static str, String> {
+    if !verify_bridge_nonce(&nonce_state.0, bridge_nonce) {
+        return Err("invalid_bridge_nonce".to_string());
+    }
+    let current_url = webview.url().map_err(|_| "untrusted_origin".to_string())?;
+    trusted_touched_origin(current_url.as_str()).ok_or_else(|| "untrusted_origin".to_string())
+}
+
 fn verify_trusted_bridge_call<R: tauri::Runtime>(
     webview: &tauri::Webview<R>,
     nonce_state: &BridgeNonceState,
     bridge_nonce: &str,
 ) -> Result<(), String> {
-    if !verify_bridge_nonce(&nonce_state.0, bridge_nonce) {
-        return Err("invalid_bridge_nonce".to_string());
-    }
-    let current_url = webview.url().map_err(|_| "untrusted_origin".to_string())?;
-    if !is_trusted_touched_origin(current_url.as_str()) {
-        return Err("untrusted_origin".to_string());
-    }
-    Ok(())
+    verify_trusted_bridge_origin(webview, nonce_state, bridge_nonce).map(|_| ())
 }
 
 fn verify_local_offline_call<R: tauri::Runtime>(
@@ -137,6 +144,16 @@ fn build_bridge_init_script(nonce: &str) -> String {
     let is_desktop_js = if cfg!(desktop) { "true" } else { "false" };
     let window_chrome_json =
         serde_json::to_string(current_window_chrome().as_str()).expect("valid window chrome");
+    let trusted_origin_expr = TRUSTED_TOUCHED_ORIGINS
+        .iter()
+        .map(|origin| {
+            format!(
+                "o === {}",
+                serde_json::to_string(origin).expect("valid trusted origin string")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" || ");
     let local_desktop_window_cmds = if cfg!(desktop) {
         "      window_start_dragging: true,\n      window_minimize: true,\n      window_toggle_maximize: true,\n      window_is_maximized: true,\n      window_close: true,\n"
     } else {
@@ -347,7 +364,11 @@ fn build_bridge_init_script(nonce: &str) -> String {
     return;
   }}
 
-  if (origin !== 'https://touched.page') return;
+  function isTrustedOrigin(o) {{
+    return {trusted_origin_expr};
+  }}
+
+  if (!isTrustedOrigin(origin)) return;
 
   var allowedCommands = Object.freeze({{
     fetch_image_data_url: true,
@@ -372,7 +393,7 @@ fn build_bridge_init_script(nonce: &str) -> String {
     if (window.top !== window.self || window.parent !== window.self) {{
       return Promise.reject(new Error('untrusted_frame'));
     }}
-    if (window.location.origin !== 'https://touched.page') {{
+    if (!isTrustedOrigin(window.location.origin)) {{
       return Promise.reject(new Error('untrusted_origin'));
     }}
     if (!Object.prototype.hasOwnProperty.call(allowedCommands, cmd)) {{
@@ -664,10 +685,16 @@ async fn send_native_notification<R: tauri::Runtime>(
     url: Option<String>,
     id: Option<String>,
 ) -> Result<(), String> {
-    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
+    let caller_origin = verify_trusted_bridge_origin(&webview, &nonce_state, &bridge_nonce)?;
 
-    let validated = validate_notification_payload(&title, &body, url.as_deref(), id.as_deref())
-        .map_err(|err| err.to_string())?;
+    let validated = validate_notification_payload_for_origin(
+        &title,
+        &body,
+        url.as_deref(),
+        id.as_deref(),
+        caller_origin,
+    )
+    .map_err(|err| err.to_string())?;
 
     let state = app
         .notification()
@@ -1311,8 +1338,10 @@ async fn start_app_oauth<R: tauri::Runtime>(
     return_to: Option<String>,
     invite_code: Option<String>,
 ) -> Result<(), String> {
-    verify_trusted_bridge_call(&webview, &nonce_state, &bridge_nonce)?;
-    let active_origin = app.state::<AppPrefsState>().active_node_origin();
+    let caller_origin = verify_trusted_bridge_origin(&webview, &nonce_state, &bridge_nonce)?;
+    let active_origin = resolve_trusted_oauth_origin(caller_origin)
+        .map_err(|err| err.to_string())?
+        .to_string();
 
     #[cfg(desktop)]
     {
@@ -1841,7 +1870,9 @@ pub fn run() {
                 let Some(raw_url) = raw_url else {
                     return;
                 };
-                let Ok(safe_url) = validate_notification_url(raw_url) else {
+                let active_origin = handle.state::<AppPrefsState>().active_node_origin();
+                let notif_base = trusted_touched_origin(&active_origin).unwrap_or(TOUCHED_ORIGIN);
+                let Ok(safe_url) = validate_notification_url_for_origin(raw_url, notif_base) else {
                     return;
                 };
                 let Ok(parsed) = tauri::Url::parse(&safe_url) else {

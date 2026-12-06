@@ -4,6 +4,8 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
+use crate::ssrf::is_trusted_touched_hostname;
+
 pub const DEFAULT_NODE_ORIGIN: &str = "https://touched.page";
 pub const NODE_HEALTH_TIMEOUT_SECS: u64 = 5;
 pub const MAX_NODE_HEALTH_BYTES: usize = 64 * 1024;
@@ -104,9 +106,9 @@ pub fn validate_node_origin(raw: &str) -> Result<String, String> {
                     if clean.is_empty() || clean.split('.').any(|label| label.is_empty()) {
                         return Err("invalid_node_origin: invalid hostname".to_string());
                     }
-                    if clean == "touched.page" && parsed.port().is_some() {
+                    if is_trusted_touched_hostname(&clean) && parsed.port().is_some() {
                         return Err(
-                            "invalid_node_origin: non-standard port is not allowed for touched.page"
+                            "invalid_node_origin: non-standard port is not allowed for official touched.page origins"
                                 .to_string(),
                         );
                     }

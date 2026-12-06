@@ -1,6 +1,9 @@
 use url::Url;
 
-use crate::{ssrf::is_trusted_touched_origin, BridgeError};
+use crate::{
+    ssrf::{is_trusted_touched_origin, trusted_touched_origin},
+    BridgeError,
+};
 
 pub const MAX_NOTIFICATION_TITLE_CHARS: usize = 120;
 pub const MAX_NOTIFICATION_BODY_CHARS: usize = 300;
@@ -48,7 +51,10 @@ pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
-pub fn validate_notification_url(raw: &str) -> Result<String, BridgeError> {
+pub fn validate_notification_url_for_origin(
+    raw: &str,
+    base_origin: &str,
+) -> Result<String, BridgeError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(BridgeError::InvalidNotificationPayload("empty_url"));
@@ -56,21 +62,30 @@ pub fn validate_notification_url(raw: &str) -> Result<String, BridgeError> {
     if trimmed.len() > MAX_NOTIFICATION_URL_LEN {
         return Err(BridgeError::InvalidNotificationPayload("url_too_long"));
     }
-    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
         return Err(BridgeError::InvalidNotificationPayload("invalid_url_chars"));
     }
 
     if trimmed.starts_with('/') {
         if trimmed.starts_with("//") {
-            return Err(BridgeError::InvalidNotificationPayload("untrusted_url_origin"));
+            return Err(BridgeError::InvalidNotificationPayload(
+                "untrusted_url_origin",
+            ));
         }
-        let base = Url::parse(TRUSTED_ORIGIN_BASE)
+        let trusted_base = trusted_touched_origin(base_origin)
+            .ok_or(BridgeError::InvalidNotificationPayload("invalid_base_url"))?;
+        let base = Url::parse(trusted_base)
             .map_err(|_| BridgeError::InvalidNotificationPayload("invalid_base_url"))?;
         let joined = base
             .join(trimmed)
             .map_err(|_| BridgeError::InvalidNotificationPayload("malformed_url"))?;
-        if !is_trusted_touched_origin(joined.as_str()) {
-            return Err(BridgeError::InvalidNotificationPayload("untrusted_url_origin"));
+        if trusted_touched_origin(joined.as_str()) != Some(trusted_base) {
+            return Err(BridgeError::InvalidNotificationPayload(
+                "untrusted_url_origin",
+            ));
         }
         return Ok(joined.to_string());
     }
@@ -78,9 +93,15 @@ pub fn validate_notification_url(raw: &str) -> Result<String, BridgeError> {
     let parsed = Url::parse(trimmed)
         .map_err(|_| BridgeError::InvalidNotificationPayload("malformed_url"))?;
     if !is_trusted_touched_origin(parsed.as_str()) {
-        return Err(BridgeError::InvalidNotificationPayload("untrusted_url_origin"));
+        return Err(BridgeError::InvalidNotificationPayload(
+            "untrusted_url_origin",
+        ));
     }
     Ok(parsed.to_string())
+}
+
+pub fn validate_notification_url(raw: &str) -> Result<String, BridgeError> {
+    validate_notification_url_for_origin(raw, TRUSTED_ORIGIN_BASE)
 }
 
 pub fn derive_notification_id(raw: &str) -> Option<i32> {
@@ -103,11 +124,12 @@ pub fn derive_notification_id(raw: &str) -> Option<i32> {
     Some(if positive == 0 { 1 } else { positive })
 }
 
-pub fn validate_notification_payload(
+pub fn validate_notification_payload_for_origin(
     title: &str,
     body: &str,
     url: Option<&str>,
     id: Option<&str>,
+    base_origin: &str,
 ) -> Result<ValidatedNotification, BridgeError> {
     let clean_title = sanitize_notification_text(title, MAX_NOTIFICATION_TITLE_CHARS);
     if clean_title.is_empty() {
@@ -120,7 +142,7 @@ pub fn validate_notification_payload(
     }
 
     let validated_url = match url.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw_url) => Some(validate_notification_url(raw_url)?),
+        Some(raw_url) => Some(validate_notification_url_for_origin(raw_url, base_origin)?),
         None => None,
     };
 
@@ -132,4 +154,13 @@ pub fn validate_notification_payload(
         url: validated_url,
         id: derived_id,
     })
+}
+
+pub fn validate_notification_payload(
+    title: &str,
+    body: &str,
+    url: Option<&str>,
+    id: Option<&str>,
+) -> Result<ValidatedNotification, BridgeError> {
+    validate_notification_payload_for_origin(title, body, url, id, TRUSTED_ORIGIN_BASE)
 }
